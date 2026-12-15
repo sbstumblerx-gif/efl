@@ -1,5 +1,9 @@
-import os
+import json
 import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import discord
 from discord import app_commands
 
@@ -12,6 +16,37 @@ log = logging.getLogger("efl-bot")
 TOKEN = os.getenv("DISCORD_TOKEN")
 if not TOKEN:
     raise RuntimeError("Missing required environment variable: DISCORD_TOKEN")
+
+PORT = int(os.getenv("PORT", "10000"))
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path not in ("/", "/health"):
+            self.send_error(404)
+            return
+
+        body = json.dumps({
+            "service": "EFL Discord Bot",
+            "status": "ok",
+        }).encode("utf-8")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        log.info("HTTP %s - %s", self.address_string(), format % args)
+
+
+def start_health_server() -> None:
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    log.info("Health server listening on 0.0.0.0:%s", PORT)
+
 
 intents = discord.Intents.default()
 client = discord.Client(intents=intents)
@@ -53,4 +88,6 @@ async def on_disconnect() -> None:
     log.warning("Disconnected from Discord")
 
 
-client.run(TOKEN, log_handler=None)
+if __name__ == "__main__":
+    start_health_server()
+    client.run(TOKEN, log_handler=None)
