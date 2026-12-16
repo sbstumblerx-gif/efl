@@ -319,11 +319,11 @@ def team_role_color(team: dict[str, Any] | None, guild_id: Any = None) -> discor
         try:
             guild = client.get_guild(int(guild_id))
             role = guild.get_role(int(team["discord_role_id"])) if guild else None
-            if role and role.color.value:
+            if role:
                 return role.color
         except (TypeError, ValueError):
             pass
-    return discord.Color.dark_grey()
+    return parse_color(team.get("color") if team else None)
 
 
 def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career: bool = False) -> discord.Embed:
