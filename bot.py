@@ -1,9 +1,13 @@
+import asyncio
 import json
 import logging
 import os
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
+import aiohttp
 import discord
 from discord import app_commands
 
@@ -18,6 +22,8 @@ if not TOKEN:
     raise RuntimeError("Missing required environment variable: DISCORD_TOKEN")
 
 PORT = int(os.getenv("PORT", "10000"))
+SUPABASE_URL = os.getenv("SUPABASE_URL", "https://pxkbpbwyisdcxffmyzjr.supabase.co").rstrip("/")
+SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY")
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -25,20 +31,32 @@ class HealthHandler(BaseHTTPRequestHandler):
         if self.path not in ("/", "/health"):
             self.send_error(404)
             return
-
         body = json.dumps({
             "service": "EFL Discord Bot",
             "status": "ok",
+            "discord_connected": bot_ready(),
         }).encode("utf-8")
-
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def do_HEAD(self) -> None:
+        if self.path not in ("/", "/health"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, format: str, *args: object) -> None:
         log.info("HTTP %s - %s", self.address_string(), format % args)
+
+
+def bot_ready() -> bool:
+    return bool(client.is_ready())
 
 
 def start_health_server() -> None:
@@ -51,6 +69,252 @@ def start_health_server() -> None:
 intents = discord.Intents.default()
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
+
+
+class SupabaseReadError(Exception):
+    pass
+
+
+async def supabase_get(session: aiohttp.ClientSession, table: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    if not SUPABASE_PUBLISHABLE_KEY:
+        raise SupabaseReadError("The bot's Supabase publishable key is not configured in Render.")
+    headers = {"apikey": SUPABASE_PUBLISHABLE_KEY}
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    async with session.get(url, params=params, headers=headers) as response:
+        if response.status >= 400:
+            detail = await response.text()
+            log.error("Supabase %s returned HTTP %s: %s", table, response.status, detail[:500])
+            raise SupabaseReadError(f"Supabase request failed ({response.status}).")
+        payload = await response.json()
+        if not isinstance(payload, list):
+            raise SupabaseReadError(f"Unexpected response from Supabase table {table}.")
+        return payload
+
+
+def parse_color(value: str | None) -> discord.Color:
+    try:
+        return discord.Color(int((value or "#2563EB").lstrip("#"), 16))
+    except (TypeError, ValueError):
+        return discord.Color.blue()
+
+
+def stat_line(rows: list[dict[str, Any]]) -> dict[str, int]:
+    return {
+        "wins": sum(row.get("position") == 1 for row in rows),
+        "poles": sum(bool(row.get("is_pole")) for row in rows),
+        "podiums": sum(isinstance(row.get("position"), int) and row["position"] <= 3 for row in rows),
+        "dotd": sum(bool(row.get("is_driver_of_the_day")) for row in rows),
+        "fastest_laps": sum(bool(row.get("is_fastest_lap")) for row in rows),
+        "participations": len(rows),
+        "points": sum(int(row.get("points") or 0) for row in rows),
+    }
+
+
+async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        drivers = await supabase_get(session, "drivers", {
+            "select": "id,name,number,discord_id",
+            "discord_id": f"eq.{discord_id}",
+            "limit": "1",
+        })
+        if not drivers:
+            return None
+        driver = drivers[0]
+
+        seasons, teams, all_races, entries = await asyncio.gather(
+            supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
+            supabase_get(session, "teams", {"select": "id,name,emoji,color", "limit": "1000"}),
+            supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji", "order": "starts_at.desc", "limit": "5000"}),
+            supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "driver_id": f"eq.{driver['id']}", "limit": "500"}),
+        )
+        confirmed_races = [race for race in all_races if race.get("confirmed")]
+        race_ids = [race["id"] for race in confirmed_races]
+        if race_ids:
+            all_results = await supabase_get(session, "race_results", {
+                "select": "id,race_id,driver_id,team_id,position,points,qualifying_position,is_pole,is_fastest_lap,is_driver_of_the_day",
+                "race_id": f"in.({','.join(race_ids)})",
+                "limit": "10000",
+            })
+        else:
+            all_results = []
+
+    current_season = next((season for season in seasons if not season.get("archived")), None)
+    if current_season is None:
+        current_season = seasons[0] if seasons else None
+    current_season_id = current_season["id"] if current_season else None
+    team_by_id = {team["id"]: team for team in teams}
+    race_by_id = {race["id"]: race for race in confirmed_races}
+
+    driver_results = [row for row in all_results if row.get("driver_id") == driver["id"]]
+    career_stats = stat_line(driver_results)
+    current_results = [
+        row for row in driver_results
+        if current_season_id and race_by_id.get(row["race_id"], {}).get("season_id") == current_season_id
+    ]
+    current_stats = stat_line(current_results)
+
+    current_entry = next((entry for entry in entries if entry["season_id"] == current_season_id), None)
+    latest_result = next((row for row in sorted(driver_results, key=lambda x: race_by_id.get(x["race_id"], {}).get("starts_at", ""), reverse=True)), None)
+    current_team_id = current_entry["team_id"] if current_entry else (latest_result.get("team_id") if latest_result else None)
+    current_team = team_by_id.get(current_team_id) if current_team_id else None
+
+    current_race_ids = {
+        race["id"] for race in confirmed_races
+        if current_season_id and race.get("season_id") == current_season_id
+    }
+    season_results = [row for row in all_results if row.get("race_id") in current_race_ids]
+    totals: dict[str, dict[str, int]] = {}
+    for row in season_results:
+        bucket = totals.setdefault(row["driver_id"], {"points": 0, "wins": 0})
+        bucket["points"] += int(row.get("points") or 0)
+        bucket["wins"] += int(row.get("position") == 1)
+    ordered = sorted(totals.items(), key=lambda item: (-item[1]["points"], -item[1]["wins"], item[0]))
+    wdc_position = next((index for index, (driver_id, _) in enumerate(ordered, 1) if driver_id == driver["id"]), None)
+
+    history = []
+    for row in driver_results:
+        race = race_by_id.get(row["race_id"])
+        if not race:
+            continue
+        history.append({
+            **row,
+            "race": race,
+            "team": team_by_id.get(row.get("team_id")),
+        })
+    history.sort(key=lambda item: item["race"].get("starts_at", ""), reverse=True)
+
+    return {
+        "driver": driver,
+        "season": current_season,
+        "team": current_team,
+        "season_stats": current_stats,
+        "career_stats": career_stats,
+        "wdc_position": wdc_position,
+        "history": history,
+    }
+
+
+def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career: bool = False) -> discord.Embed:
+    stats = profile["career_stats"] if career else profile["season_stats"]
+    season = profile.get("season")
+    team = profile.get("team")
+    display_name = discord.utils.escape_mentions(discord.utils.escape_markdown(discord_user.display_name))
+    title = f"Driver: @{display_name}"
+    embed = discord.Embed(title=title, color=parse_color(team.get("color") if team else None))
+    embed.add_field(
+        name="Current team",
+        value=f"{team.get('emoji', '')} {team.get('name', 'Unassigned')}".strip() if team else "Unassigned",
+        inline=False,
+    )
+    if career:
+        embed.add_field(name="Career points", value=str(stats["points"]), inline=True)
+        embed.add_field(name="Career wins", value=str(stats["wins"]), inline=True)
+        embed.add_field(name="Career podiums", value=str(stats["podiums"]), inline=True)
+        embed.add_field(name="Career poles", value=str(stats["poles"]), inline=True)
+        embed.add_field(name="Career DOTD", value=str(stats["dotd"]), inline=True)
+        embed.add_field(name="Career FL:s", value=str(stats["fastest_laps"]), inline=True)
+        embed.add_field(name="Career participations", value=str(stats["participations"]), inline=True)
+    else:
+        wdc = f"P{profile['wdc_position']} · {stats['points']} pts" if profile["wdc_position"] else f"Unranked · {stats['points']} pts"
+        embed.add_field(name=f"Current WDC ({season['name']})" if season else "Current WDC", value=wdc, inline=False)
+        embed.add_field(name="Season wins", value=str(stats["wins"]), inline=True)
+        embed.add_field(name="Season poles", value=str(stats["poles"]), inline=True)
+        embed.add_field(name="Season podiums", value=str(stats["podiums"]), inline=True)
+        embed.add_field(name="Season DOTD", value=str(stats["dotd"]), inline=True)
+        embed.add_field(name="Season FL:s", value=str(stats["fastest_laps"]), inline=True)
+        embed.add_field(name="Season participations", value=str(stats["participations"]), inline=True)
+    embed.set_footer(text="Euro Formula League")
+    return embed
+
+
+def race_embed(item: dict[str, Any]) -> discord.Embed:
+    race = item["race"]
+    team = item.get("team") or {}
+    color = parse_color(team.get("color"))
+    date = datetime.fromisoformat(race["starts_at"].replace("Z", "+00:00")).strftime("%d %b %Y")
+    flag = race.get("flag_emoji") or "🏁"
+    team_name = f"{team.get('emoji', '')} {team.get('name', 'Unknown team')}".strip()
+    embed = discord.Embed(
+        title=f"{flag} {race['name']} · {date}",
+        description=team_name,
+        color=color,
+    )
+    embed.add_field(name="Race", value=f"P{item['position']} · +{item.get('points', 0)} pts", inline=True)
+    quali = f"P{item['qualifying_position']}" if item.get("qualifying_position") else "—"
+    embed.add_field(name="Quali", value=quali, inline=True)
+    return embed
+
+
+class RaceHistoryPager(discord.ui.View):
+    def __init__(self, history: list[dict[str, Any]], owner_id: int):
+        super().__init__(timeout=180)
+        self.history = history
+        self.owner_id = owner_id
+        self.page = 0
+        self.page_count = max(1, (len(history) + 9) // 10)
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.previous.disabled = self.page <= 0
+        self.next.disabled = self.page >= self.page_count - 1
+
+    def embeds(self) -> list[discord.Embed]:
+        start = self.page * 10
+        return [race_embed(item) for item in self.history[start:start + 10]]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who opened this history can change its pages.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="◀")
+    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = max(0, self.page - 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embeds=self.embeds(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, emoji="▶")
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = min(self.page_count - 1, self.page + 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embeds=self.embeds(), view=self)
+
+
+class DriverProfileView(discord.ui.View):
+    def __init__(self, profile: dict[str, Any], target: discord.abc.User, owner_id: int):
+        super().__init__(timeout=180)
+        self.profile = profile
+        self.target = target
+        self.owner_id = owner_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who opened this driver profile can use its buttons.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Race history", style=discord.ButtonStyle.primary)
+    async def race_history(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        history = self.profile["history"]
+        if not history:
+            await interaction.response.send_message("This driver has no confirmed race results yet.", ephemeral=True)
+            return
+        pager = RaceHistoryPager(history, self.owner_id)
+        await interaction.response.send_message(
+            content=f"Race history · {self.profile['driver']['name']} · Page 1/{pager.page_count}",
+            embeds=pager.embeds(),
+            view=pager,
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Career stats", style=discord.ButtonStyle.secondary)
+    async def career_stats(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_message(
+            embed=driver_embed(self.profile, self.target, career=True),
+            ephemeral=True,
+        )
 
 
 @tree.command(name="ping", description="Check whether the EFL bot is online.")
@@ -73,6 +337,40 @@ async def botinfo(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
+@tree.command(name="driver", description="Show an EFL driver's profile and statistics.")
+@app_commands.describe(user="Choose another Discord user (optional).")
+async def driver(interaction: discord.Interaction, user: discord.User | None = None) -> None:
+    target = user or interaction.user
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        profile = await load_driver_profile(target.id)
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load EFL driver profile for Discord ID %s", target.id)
+        await interaction.followup.send(
+            "I couldn't load the EFL driver database right now. Please try again later.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    if profile is None:
+        await interaction.followup.send(
+            f"@{discord.utils.escape_mentions(target.display_name)} is not registered as an EFL driver.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    embed = driver_embed(profile, target)
+    view = DriverProfileView(profile, target, interaction.user.id)
+    await interaction.followup.send(
+        embed=embed,
+        view=view,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
 @client.event
 async def on_ready() -> None:
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
@@ -86,6 +384,11 @@ async def on_ready() -> None:
 @client.event
 async def on_disconnect() -> None:
     log.warning("Disconnected from Discord")
+
+
+@client.event
+async def on_resumed() -> None:
+    log.info("Discord Gateway session resumed")
 
 
 if __name__ == "__main__":
