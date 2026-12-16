@@ -187,7 +187,18 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
         finishes = item[1]["finishes"]
         return (-item[1]["points"], *(-finishes.count(position) for position in range(1, 21)), item[0])
     ordered = sorted(totals.items(), key=countback)
-    wdc_position = next((index for index, (driver_id, _) in enumerate(ordered, 1) if driver_id == driver["id"]), None)
+    wdc_position = None
+    previous_key = None
+    previous_rank = None
+    for index, (driver_id, values) in enumerate(ordered, 1):
+        finishes_key = tuple(values["finishes"].count(position) for position in range(1, 21))
+        ranking_key = (values["points"], finishes_key)
+        if ranking_key != previous_key:
+            previous_rank = index
+        if driver_id == driver["id"]:
+            wdc_position = previous_rank
+            break
+        previous_key = ranking_key
 
     history = []
     for row in driver_results:
