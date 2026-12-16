@@ -31,12 +31,13 @@ class HealthHandler(BaseHTTPRequestHandler):
         if self.path not in ("/", "/health"):
             self.send_error(404)
             return
+        connected = bot_ready()
         body = json.dumps({
             "service": "EFL Discord Bot",
-            "status": "ok",
-            "discord_connected": bot_ready(),
+            "status": "ok" if connected else "degraded",
+            "discord_connected": connected,
         }).encode("utf-8")
-        self.send_response(200)
+        self.send_response(200 if connected else 503)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
