@@ -139,18 +139,19 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
         else:
             all_results = []
 
-    current_season = next((season for season in seasons if not season.get("archived")), None)
-    if current_season is None:
-        current_season = seasons[0] if seasons else None
-    current_season_id = current_season["id"] if current_season else None
-    if current_season_id:
-        current_entries = await supabase_get(session, "season_entries", {
-            "select": "driver_id,team_id",
-            "season_id": f"eq.{current_season_id}",
-            "limit": "1000",
-        })
-    else:
-        current_entries = []
+        current_season = next((season for season in seasons if not season.get("archived")), None)
+        if current_season is None:
+            current_season = seasons[0] if seasons else None
+        current_season_id = current_season["id"] if current_season else None
+        if current_season_id:
+            current_entries = await supabase_get(session, "season_entries", {
+                "select": "driver_id,team_id",
+                "season_id": f"eq.{current_season_id}",
+                "limit": "1000",
+            })
+        else:
+            current_entries = []
+
     team_by_id = {team["id"]: team for team in teams}
     race_by_id = {race["id"]: race for race in confirmed_races}
 
