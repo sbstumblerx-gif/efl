@@ -326,7 +326,7 @@ class RaceHistoryPager(discord.ui.View):
     async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.page = min(self.page_count - 1, self.page + 1)
         self._sync_buttons()
-        await interaction.response.edit_message(embeds=self.embeds(), view=self)
+        await interaction.response.edit_message(content=self.page_text(), embeds=self.embeds(), view=self)
 
 
 class DriverProfileView(discord.ui.View):
