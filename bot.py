@@ -142,8 +142,8 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
 
         seasons, teams, all_races, entries = await asyncio.gather(
             supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
-            supabase_get(session, "teams", {"select": "id,name,emoji,color", "limit": "1000"}),
-            supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji", "order": "starts_at.desc", "limit": "5000"}),
+            supabase_get(session, "teams", {"select": "id,name,discord_role_id,discord_emoji_id,discord_emoji_name,discord_emoji_animated", "limit": "1000"}),
+            supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji,discord_emoji_id,discord_emoji_name,discord_emoji_animated", "order": "starts_at.desc", "limit": "5000"}),
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "driver_id": f"eq.{driver['id']}", "limit": "500"}),
         )
         confirmed_races = [race for race in all_races if race.get("confirmed")]
@@ -171,6 +171,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
 
     team_by_id = {team["id"]: team for team in teams}
     race_by_id = {race["id"]: race for race in confirmed_races}
+    discord_guild_id = settings[0].get("discord_guild_id") if settings else None
 
     driver_results = [row for row in all_results if row.get("driver_id") == driver["id"]]
     career_stats = stat_line(driver_results)
@@ -225,6 +226,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
             **row,
             "race": race,
             "team": team_by_id.get(row.get("team_id")),
+            "discord_guild_id": discord_guild_id,
         })
     history.sort(key=lambda item: item["race"].get("starts_at", ""), reverse=True)
 
@@ -236,7 +238,35 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
         "career_stats": career_stats,
         "wdc_position": wdc_position,
         "history": history,
+        "discord_guild_id": discord_guild_id,
     }
+
+
+def custom_emoji(emoji_id: Any, emoji_name: Any, animated: Any = False, guild_id: Any = None) -> str:
+    if emoji_id:
+        try:
+            guild = client.get_guild(int(guild_id)) if guild_id else None
+            emoji = guild.get_emoji(int(emoji_id)) if guild else None
+            if emoji:
+                return str(emoji)
+        except (TypeError, ValueError):
+            pass
+        if emoji_name:
+            prefix = "a" if animated else ""
+            return f"<{prefix}:{emoji_name}:{emoji_id}>"
+    return ""
+
+
+def team_role_color(team: dict[str, Any] | None, guild_id: Any = None) -> discord.Color:
+    if team and team.get("discord_role_id") and guild_id:
+        try:
+            guild = client.get_guild(int(guild_id))
+            role = guild.get_role(int(team["discord_role_id"])) if guild else None
+            if role and role.color.value:
+                return role.color
+        except (TypeError, ValueError):
+            pass
+    return discord.Color.dark_grey()
 
 
 def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career: bool = False) -> discord.Embed:
@@ -245,10 +275,12 @@ def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career
     team = profile.get("team")
     display_name = discord.utils.escape_mentions(discord.utils.escape_markdown(discord_user.display_name))
     title = f"Driver: @{display_name}"
-    embed = discord.Embed(title=title, color=parse_color(team.get("color") if team else None))
+    guild_id = profile.get("discord_guild_id")
+    embed = discord.Embed(title=title, color=team_role_color(team, guild_id))
+    team_emoji = custom_emoji(team.get("discord_emoji_id"), team.get("discord_emoji_name"), team.get("discord_emoji_animated"), guild_id) if team else ""
     embed.add_field(
         name="Current team",
-        value=f"{team.get('emoji', '')} {team.get('name', 'Unassigned')}".strip() if team else "Unassigned",
+        value=f"{team_emoji} {team.get('name', 'Unassigned')}".strip() if team else "Unassigned",
         inline=False,
     )
     if career:
@@ -275,10 +307,12 @@ def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career
 def race_embed(item: dict[str, Any]) -> discord.Embed:
     race = item["race"]
     team = item.get("team") or {}
-    color = parse_color(team.get("color"))
+    guild_id = item.get("discord_guild_id")
+    color = team_role_color(team, guild_id)
     date = datetime.fromisoformat(race["starts_at"].replace("Z", "+00:00")).strftime("%d %b %Y")
-    flag = race.get("flag_emoji") or "🏁"
-    team_name = f"{team.get('emoji', '')} {team.get('name', 'Unknown team')}".strip()
+    flag = custom_emoji(race.get("discord_emoji_id"), race.get("discord_emoji_name"), race.get("discord_emoji_animated"), guild_id) or race.get("flag_emoji") or "🏁"
+    team_emoji = custom_emoji(team.get("discord_emoji_id"), team.get("discord_emoji_name"), team.get("discord_emoji_animated"), guild_id)
+    team_name = f"{team_emoji} {team.get('name', 'Unknown team')}".strip()
     embed = discord.Embed(
         title=f"{flag} {race['name']} · {date}",
         description=team_name,
