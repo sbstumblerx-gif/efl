@@ -28,6 +28,35 @@ SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY")
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path.startswith("/discord/guilds/") and self.path.endswith("/resources"):
+            try:
+                guild_id = int(self.path.split("/")[3])
+                guild = client.get_guild(guild_id)
+            except (ValueError, IndexError):
+                guild = None
+            if guild is None:
+                self.send_response(404)
+                body = json.dumps({"error": "The bot is not a member of this Discord server."}).encode("utf-8")
+            else:
+                body = json.dumps({
+                    "guild_id": str(guild.id),
+                    "guild_name": guild.name,
+                    "roles": [
+                        {"id": str(role.id), "name": role.name, "color": role.color.value, "position": role.position, "managed": role.managed}
+                        for role in guild.roles if role.id != guild.id
+                    ],
+                    "emojis": [
+                        {"id": str(emoji.id), "name": emoji.name, "animated": emoji.animated, "available": emoji.available}
+                        for emoji in guild.emojis
+                    ],
+                }).encode("utf-8")
+                self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path not in ("/", "/health"):
             self.send_error(404)
             return
@@ -39,9 +68,18 @@ class HealthHandler(BaseHTTPRequestHandler):
         }).encode("utf-8")
         self.send_response(200 if connected else 503)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
 
     def do_HEAD(self) -> None:
         if self.path not in ("/", "/health"):
