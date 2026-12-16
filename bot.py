@@ -143,6 +143,14 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
     if current_season is None:
         current_season = seasons[0] if seasons else None
     current_season_id = current_season["id"] if current_season else None
+    if current_season_id:
+        current_entries = await supabase_get(session, "season_entries", {
+            "select": "driver_id,team_id",
+            "season_id": f"eq.{current_season_id}",
+            "limit": "1000",
+        })
+    else:
+        current_entries = []
     team_by_id = {team["id"]: team for team in teams}
     race_by_id = {race["id"]: race for race in confirmed_races}
 
@@ -164,12 +172,19 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
         if current_season_id and race.get("season_id") == current_season_id
     }
     season_results = [row for row in all_results if row.get("race_id") in current_race_ids]
-    totals: dict[str, dict[str, int]] = {}
+    totals: dict[str, dict[str, Any]] = {
+        entry["driver_id"]: {"points": 0, "wins": 0, "finishes": []}
+        for entry in current_entries
+    }
     for row in season_results:
-        bucket = totals.setdefault(row["driver_id"], {"points": 0, "wins": 0})
+        bucket = totals.setdefault(row["driver_id"], {"points": 0, "wins": 0, "finishes": []})
         bucket["points"] += int(row.get("points") or 0)
         bucket["wins"] += int(row.get("position") == 1)
-    ordered = sorted(totals.items(), key=lambda item: (-item[1]["points"], -item[1]["wins"], item[0]))
+        bucket["finishes"].append(int(row["position"]))
+    def countback(item: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
+        finishes = item[1]["finishes"]
+        return (-item[1]["points"], *(-finishes.count(position) for position in range(1, 21)), item[0])
+    ordered = sorted(totals.items(), key=countback)
     wdc_position = next((index for index, (driver_id, _) in enumerate(ordered, 1) if driver_id == driver["id"]), None)
 
     history = []
@@ -263,6 +278,9 @@ class RaceHistoryPager(discord.ui.View):
         start = self.page * 10
         return [race_embed(item) for item in self.history[start:start + 10]]
 
+    def page_text(self) -> str:
+        return f"Race history · Page {self.page + 1}/{self.page_count}"
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message("Only the person who opened this history can change its pages.", ephemeral=True)
@@ -273,7 +291,7 @@ class RaceHistoryPager(discord.ui.View):
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         self.page = max(0, self.page - 1)
         self._sync_buttons()
-        await interaction.response.edit_message(embeds=self.embeds(), view=self)
+        await interaction.response.edit_message(content=self.page_text(), embeds=self.embeds(), view=self)
 
     @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, emoji="▶")
     async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
