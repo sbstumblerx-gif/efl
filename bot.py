@@ -142,8 +142,8 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
 
         seasons, teams, all_races, entries = await asyncio.gather(
             supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
-            supabase_get(session, "teams", {"select": "id,name,discord_role_id,discord_emoji_id,discord_emoji_name,discord_emoji_animated", "limit": "1000"}),
-            supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji,discord_emoji_id,discord_emoji_name,discord_emoji_animated", "order": "starts_at.desc", "limit": "5000"}),
+            supabase_get(session, "teams", {"select": "id,name,emoji,discord_role_id", "limit": "1000"}),
+            supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji", "order": "starts_at.desc", "limit": "5000"}),
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "driver_id": f"eq.{driver['id']}", "limit": "500"}),
         )
         confirmed_races = [race for race in all_races if race.get("confirmed")]
@@ -257,6 +257,24 @@ def custom_emoji(emoji_id: Any, emoji_name: Any, animated: Any = False, guild_id
     return ""
 
 
+def resolve_stored_emoji(value: Any, guild_id: Any = None) -> str:
+    if not isinstance(value, str):
+        return ""
+    import re
+    match = re.fullmatch(r"<(a?):([A-Za-z0-9_]+):(\d+)>", value.strip())
+    if not match:
+        return value
+    animated, name, emoji_id = match.groups()
+    try:
+        guild = client.get_guild(int(guild_id)) if guild_id else None
+        emoji = guild.get_emoji(int(emoji_id)) if guild else None
+        if emoji:
+            return str(emoji)
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
 def team_role_color(team: dict[str, Any] | None, guild_id: Any = None) -> discord.Color:
     if team and team.get("discord_role_id") and guild_id:
         try:
@@ -277,7 +295,7 @@ def driver_embed(profile: dict[str, Any], discord_user: discord.abc.User, career
     title = f"Driver: @{display_name}"
     guild_id = profile.get("discord_guild_id")
     embed = discord.Embed(title=title, color=team_role_color(team, guild_id))
-    team_emoji = custom_emoji(team.get("discord_emoji_id"), team.get("discord_emoji_name"), team.get("discord_emoji_animated"), guild_id) if team else ""
+    team_emoji = resolve_stored_emoji(team.get("emoji"), guild_id) if team else ""
     embed.add_field(
         name="Current team",
         value=f"{team_emoji} {team.get('name', 'Unassigned')}".strip() if team else "Unassigned",
@@ -310,8 +328,8 @@ def race_embed(item: dict[str, Any]) -> discord.Embed:
     guild_id = item.get("discord_guild_id")
     color = team_role_color(team, guild_id)
     date = datetime.fromisoformat(race["starts_at"].replace("Z", "+00:00")).strftime("%d %b %Y")
-    flag = custom_emoji(race.get("discord_emoji_id"), race.get("discord_emoji_name"), race.get("discord_emoji_animated"), guild_id) or race.get("flag_emoji") or "🏁"
-    team_emoji = custom_emoji(team.get("discord_emoji_id"), team.get("discord_emoji_name"), team.get("discord_emoji_animated"), guild_id)
+    flag = resolve_stored_emoji(race.get("flag_emoji"), guild_id) or "🏁"
+    team_emoji = resolve_stored_emoji(team.get("emoji"), guild_id)
     team_name = f"{team_emoji} {team.get('name', 'Unknown team')}".strip()
     embed = discord.Embed(
         title=f"{flag} {race['name']} · {date}",
