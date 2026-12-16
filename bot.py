@@ -92,6 +92,23 @@ async def supabase_get(session: aiohttp.ClientSession, table: str, params: dict[
         return payload
 
 
+async def supabase_get_all(
+    session: aiohttp.ClientSession,
+    table: str,
+    params: dict[str, str],
+    page_size: int = 1000,
+    max_rows: int = 10000,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for offset in range(0, max_rows, page_size):
+        page_params = {**params, "limit": str(page_size), "offset": str(offset)}
+        page = await supabase_get(session, table, page_params)
+        rows.extend(page)
+        if len(page) < page_size:
+            break
+    return rows
+
+
 def parse_color(value: str | None) -> discord.Color:
     try:
         return discord.Color(int((value or "#2563EB").lstrip("#"), 16))
@@ -132,10 +149,9 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
         confirmed_races = [race for race in all_races if race.get("confirmed")]
         race_ids = [race["id"] for race in confirmed_races]
         if race_ids:
-            all_results = await supabase_get(session, "race_results", {
+            all_results = await supabase_get_all(session, "race_results", {
                 "select": "id,race_id,driver_id,team_id,position,points,qualifying_position,is_pole,is_fastest_lap,is_driver_of_the_day",
                 "race_id": f"in.({','.join(race_ids)})",
-                "limit": "10000",
             })
         else:
             all_results = []
