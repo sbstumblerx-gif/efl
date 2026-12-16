@@ -178,11 +178,12 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
             return None
         driver = drivers[0]
 
-        seasons, teams, all_races, entries = await asyncio.gather(
+        seasons, teams, all_races, entries, settings = await asyncio.gather(
             supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
             supabase_get(session, "teams", {"select": "id,name,emoji,discord_role_id", "limit": "1000"}),
             supabase_get(session, "races", {"select": "id,season_id,name,track,starts_at,confirmed,flag_emoji", "order": "starts_at.desc", "limit": "5000"}),
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "driver_id": f"eq.{driver['id']}", "limit": "500"}),
+            supabase_get(session, "league_settings", {"select": "discord_guild_id", "id": "eq.1", "limit": "1"}),
         )
         confirmed_races = [race for race in all_races if race.get("confirmed")]
         race_ids = [race["id"] for race in confirmed_races]
