@@ -375,14 +375,17 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
     }
 
 
-def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any) -> discord.Embed:
+def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_only: bool = False) -> discord.Embed:
     lines = []
     for index, row in enumerate(rows, 1):
         team = row.get("team") or {}
         emoji = resolve_stored_emoji(team.get("emoji"), guild_id) if team else ""
         team_label = f" - {team.get('name', 'Unassigned')}" if team else " - Unassigned"
         prefix = f"{emoji} " if emoji else ""
-        lines.append(f"{index}. {prefix}{row['name']}{team_label} | {row['points']}p")
+        if team_only:
+            lines.append(f"{index}. {prefix}{row['name']} | {row['points']}p")
+        else:
+            lines.append(f"{index}. {prefix}{row['name']}{team_label} | {row['points']}p")
     description = "\n".join(lines) if lines else "No championship points have been recorded yet."
     if len(description) > 4000:
         description = description[:3990].rsplit("\n", 1)[0] + "\n…"
@@ -669,6 +672,7 @@ async def const(interaction: discord.Interaction) -> None:
         f"Constructors' Championship — {season['name']}",
         standings["rows"],
         standings.get("discord_guild_id"),
+        team_only=True,
     ))
 
 
