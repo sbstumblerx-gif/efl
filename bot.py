@@ -296,7 +296,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
 
     team_by_id = {team["id"]: team for team in teams}
     race_by_id = {race["id"]: race for race in confirmed_races}
-    discord_guild_id = settings[0].get("discord_guild_id") if settings else None
+    discord_guild_id = EFL_GUILD_ID
 
     driver_results = [row for row in all_results if row.get("driver_id") == driver["id"]]
     career_stats = stat_line(driver_results)
@@ -382,7 +382,7 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
         if season is None:
             season = seasons[0] if seasons else None
         if season is None:
-            return {"season": None, "rows": [], "discord_guild_id": settings[0].get("discord_guild_id") if settings else None}
+            return {"season": None, "rows": [], "discord_guild_id": EFL_GUILD_ID}
 
         season_id = season["id"]
         season_entries = [entry for entry in entries if entry.get("season_id") == season_id]
@@ -459,7 +459,7 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
     return {
         "season": season,
         "rows": records,
-        "discord_guild_id": settings[0].get("discord_guild_id") if settings else None,
+        "discord_guild_id": EFL_GUILD_ID,
     }
 
 
