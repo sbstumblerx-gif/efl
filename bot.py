@@ -590,14 +590,26 @@ def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 10) 
         title=f"Round {race['round_number']}: {race['name']} {flag}",
         color=discord.Color.dark_blue(),
     )
-    embed.description = f"**{data['season_name']}** · {'Confirmed' if race.get('confirmed') else 'Unconfirmed'}"
+    embed.description = f"**{data['season_name']}**"
+
+    rows = data["results"]
+    # Only verified classifications are official. Hide any draft rows until the race is confirmed.
+    if not race.get("confirmed") or not rows:
+        embed.add_field(
+            name="Race results",
+            value="This race has no results! The race might be still waiting for final result verification or simply be just future...",
+            inline=False,
+        )
+        embed.set_footer(text="Euro Formula League")
+        return embed
+
     pole = data.get("pole_driver")
     dotd = data.get("dotd_driver")
     fastest = data.get("fastest_driver")
     embed.add_field(
         name="Pole",
         value=f"{pole['name']} · {race.get('pole_lap_time') or 'Lap time not set'}" if pole else "—",
-        inline=False,
+        inline=True,
     )
     embed.add_field(name="Driver of the day", value=dotd["name"] if dotd else "—", inline=True)
     embed.add_field(
@@ -605,7 +617,7 @@ def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 10) 
         value=f"{fastest['name']} · {race.get('fastest_lap_time') or 'Lap time not set'}" if fastest else "—",
         inline=True,
     )
-    rows = data["results"]
+
     start = page * page_size
     selected = rows[start:start + page_size]
     lines = []
@@ -620,18 +632,19 @@ def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 10) 
         team_suffix = f" {team_emoji}" if team_emoji else ""
         status = row.get("status", "finished")
         status_suffix = f" · {status.upper()}" if status != "finished" else ""
+        driver_name = discord.utils.escape_markdown(str(driver.get("name") or "Unknown driver"))
+        team_name = discord.utils.escape_markdown(str(team.get("name") or "Unknown team"))
         lines.append(
-            f"{row['position']}. {identity}{driver.get('name', 'Unknown driver')} - "
-            f"{team.get('name', 'Unknown team')}{team_suffix} | {row.get('points', 0)}p{status_suffix}"
+            f"{row.get('position') or '—'}. {identity}{driver_name} - "
+            f"{team_name}{team_suffix} | {row.get('points', 0)}p{status_suffix}"
         )
     embed.add_field(
-        name=f"Race result · {start + 1}–{start + len(selected)} of {len(rows)}" if rows else "Race result",
-        value="\n".join(lines) if lines else "No race results have been saved yet.",
+        name=f"Race result · {start + 1}–{start + len(selected)} of {len(rows)}",
+        value="\n".join(lines) if lines else "No classified drivers.",
         inline=False,
     )
     embed.set_footer(text=f"Euro Formula League · Page {page + 1}/{max(1, (len(rows) + page_size - 1) // page_size)}")
     return embed
-
 
 class RaceResultPager(discord.ui.View):
     def __init__(self, data: dict[str, Any], owner_id: int):
