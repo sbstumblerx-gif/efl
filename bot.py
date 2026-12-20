@@ -455,18 +455,22 @@ def resolve_stored_emoji(value: Any, guild_id: Any = None) -> str:
     if not isinstance(value, str):
         return ""
     import re
-    match = re.fullmatch(r"<(a?):([A-Za-z0-9_]+):(\d+)>", value.strip())
-    if not match:
-        return value
-    animated, name, emoji_id = match.groups()
+    stored = value.strip()
+    match = re.fullmatch(r"<(a?):([A-Za-z0-9_]+):(\d+)>", stored)
+    shorthand = re.fullmatch(r":([A-Za-z0-9_]+):", stored)
     try:
         guild = client.get_guild(int(guild_id)) if guild_id else None
-        emoji = guild.get_emoji(int(emoji_id)) if guild else None
-        if emoji:
-            return str(emoji)
+        if match:
+            emoji = guild.get_emoji(int(match.group(3))) if guild else None
+            if emoji:
+                return str(emoji)
+        elif shorthand and guild:
+            emoji = discord.utils.get(guild.emojis, name=shorthand.group(1))
+            if emoji:
+                return str(emoji)
     except (TypeError, ValueError):
         pass
-    return value
+    return stored
 
 
 def team_role_color(team: dict[str, Any] | None, guild_id: Any = None) -> discord.Color:
