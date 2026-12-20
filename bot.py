@@ -287,7 +287,7 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
         seasons, teams, drivers, entries, races, settings = await asyncio.gather(
             supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
             supabase_get(session, "teams", {"select": "id,name,emoji", "limit": "1000"}),
-            supabase_get(session, "drivers", {"select": "id,name,number", "limit": "2000"}),
+            supabase_get(session, "drivers", {"select": "id,name,number,nationality,number_emoji", "limit": "2000"}),
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "limit": "5000"}),
             supabase_get(session, "races", {"select": "id,season_id,confirmed", "limit": "5000"}),
             supabase_get(session, "league_settings", {"select": "discord_guild_id", "id": "eq.1", "limit": "1"}),
@@ -334,6 +334,8 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
             {
                 "id": driver_id,
                 "name": driver_by_id.get(driver_id, {}).get("name", "Unknown driver"),
+                "nationality": driver_by_id.get(driver_id, {}).get("nationality"),
+                "number_emoji": driver_by_id.get(driver_id, {}).get("number_emoji"),
                 "points": values["points"],
                 "finishes": values["finishes"],
                 "team": team_by_id.get(values["team_id"]) if values["team_id"] else None,
@@ -375,6 +377,27 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
     }
 
 
+def nationality_flag(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    country = value.strip().casefold()
+    if country in {"rest of the world", "world", "international"}:
+        return "🌍"
+    aliases = {
+        "finland": "FI", "suomi": "FI", "united kingdom": "GB", "uk": "GB", "great britain": "GB",
+        "england": "GB", "scotland": "GB", "wales": "GB", "united states": "US", "usa": "US",
+        "germany": "DE", "france": "FR", "italy": "IT", "spain": "ES", "netherlands": "NL",
+        "australia": "AU", "brazil": "BR", "canada": "CA", "japan": "JP", "china": "CN",
+        "belgium": "BE", "austria": "AT", "switzerland": "CH", "sweden": "SE", "denmark": "DK",
+        "norway": "NO", "mexico": "MX", "monaco": "MC", "new zealand": "NZ", "ireland": "IE",
+        "portugal": "PT", "poland": "PL", "argentina": "AR", "south korea": "KR", "south africa": "ZA",
+        "russia": "RU", "ukraine": "UA", "turkey": "TR", "singapore": "SG", "thailand": "TH",
+    }
+    code = aliases.get(country, value.strip().upper())
+    if len(code) != 2 or not code.isalpha() or not code.isascii():
+        return ""
+    return "".join(chr(127397 + ord(letter)) for letter in code)
+
 def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_only: bool = False) -> discord.Embed:
     lines = []
     for index, row in enumerate(rows, 1):
@@ -385,7 +408,13 @@ def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_
         if team_only:
             lines.append(f"{index}. {prefix}{row['name']} | {row['points']}p")
         else:
-            lines.append(f"{index}. {prefix}{row['name']}{team_label} | {row['points']}p")
+            country = nationality_flag(row.get("nationality"))
+            number_emoji = resolve_stored_emoji(row.get("number_emoji"), guild_id)
+            driver_prefix = " ".join(part for part in (country, number_emoji) if part)
+            driver_prefix = f"{driver_prefix} " if driver_prefix else ""
+            team_name = team.get("name", "Unassigned") if team else "Unassigned"
+            team_suffix = f" {emoji}" if emoji else ""
+            lines.append(f"{index}. {driver_prefix}{row['name']} - {team_name}{team_suffix} | {row['points']}p")
     description = "\n".join(lines) if lines else "No championship points have been recorded yet."
     if len(description) > 4000:
         description = description[:3990].rsplit("\n", 1)[0] + "\n…"
