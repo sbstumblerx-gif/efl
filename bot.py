@@ -271,8 +271,8 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "driver_id": f"eq.{driver['id']}", "limit": "500"}),
             supabase_get(session, "league_settings", {"select": "discord_guild_id", "id": "eq.1", "limit": "1"}),
         )
-        confirmed_races = [race for race in all_races if race.get("confirmed")]
-        race_ids = [race["id"] for race in confirmed_races]
+        published_races = all_races
+        race_ids = [race["id"] for race in published_races]
         if race_ids:
             all_results = await supabase_get_all(session, "race_results", {
                 "select": "id,race_id,driver_id,team_id,position,points,qualifying_position,is_pole,is_fastest_lap,is_driver_of_the_day",
@@ -295,7 +295,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
             current_entries = []
 
     team_by_id = {team["id"]: team for team in teams}
-    race_by_id = {race["id"]: race for race in confirmed_races}
+    race_by_id = {race["id"]: race for race in published_races}
     discord_guild_id = EFL_GUILD_ID
 
     driver_results = [row for row in all_results if row.get("driver_id") == driver["id"]]
@@ -312,7 +312,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
     current_team = team_by_id.get(current_team_id) if current_team_id else None
 
     current_race_ids = {
-        race["id"] for race in confirmed_races
+        race["id"] for race in published_races
         if current_season_id and race.get("season_id") == current_season_id
     }
     season_results = [row for row in all_results if row.get("race_id") in current_race_ids]
@@ -386,14 +386,14 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
 
         season_id = season["id"]
         season_entries = [entry for entry in entries if entry.get("season_id") == season_id]
-        confirmed_race_ids = [
+        published_race_ids = [
             race["id"] for race in races
-            if race.get("season_id") == season_id and race.get("confirmed")
+            if race.get("season_id") == season_id
         ]
-        if confirmed_race_ids:
+        if published_race_ids:
             results = await supabase_get_all(session, "race_results", {
                 "select": "race_id,driver_id,team_id,position,points,status",
-                "race_id": f"in.({','.join(confirmed_race_ids)})",
+                "race_id": f"in.({','.join(published_race_ids)})",
             })
         else:
             results = []
@@ -593,8 +593,8 @@ def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 7) -
     embed.description = f"**{data['season_name']}**"
 
     rows = data["results"]
-    # Only verified classifications are official. Hide any draft rows until the race is confirmed.
-    if not race.get("confirmed") or not rows:
+    # Saving race results publishes them immediately; only an empty result set is unpublished.
+    if not rows:
         embed.add_field(
             name="Race results",
             value="This race has no results! The race might be still waiting for final result verification or simply be just future...",
@@ -696,14 +696,13 @@ class RaceCalendarPager(discord.ui.View):
         lines = []
         for race in self.races[start:start + 16]:
             flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
-            state = "✓" if race.get("confirmed") else "·"
-            lines.append(f"**Round {race['round_number']}**: {race['name']} {flag} — {race['season_name']} {state}")
+            lines.append(f"**Round {race['round_number']}**: {race['name']} {flag} — {race['season_name']}")
         embed = discord.Embed(
             title="EFL Race Calendar",
             description="\n".join(lines) if lines else "No races have been scheduled yet.",
             color=discord.Color.dark_blue(),
         )
-        embed.set_footer(text=f"Euro Formula League · Page {self.page + 1}/{self.page_count} · ✓ Confirmed")
+        embed.set_footer(text=f"Euro Formula League · Page {self.page + 1}/{self.page_count}")
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -922,7 +921,7 @@ class DriverProfileView(discord.ui.View):
     async def race_history(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         history = self.profile["history"]
         if not history:
-            await interaction.response.send_message("This driver has no confirmed race results yet.", ephemeral=True)
+            await interaction.response.send_message("This driver has no race results yet.", ephemeral=True)
             return
         pager = RaceHistoryPager(history, self.owner_id)
         await interaction.response.send_message(
