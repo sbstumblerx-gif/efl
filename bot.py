@@ -583,7 +583,7 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
     }
 
 
-def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 10) -> discord.Embed:
+def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 7) -> discord.Embed:
     race = data["race"]
     flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
     embed = discord.Embed(
@@ -652,7 +652,7 @@ class RaceResultPager(discord.ui.View):
         self.data = data
         self.owner_id = owner_id
         self.page = 0
-        self.page_count = max(1, (len(data["results"]) + 9) // 10)
+        self.page_count = max(1, (len(data["results"]) + 6) // 7)
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
