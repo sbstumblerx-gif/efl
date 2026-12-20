@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -281,6 +281,129 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
     }
 
 
+async def load_championship_standings(kind: str) -> dict[str, Any]:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        seasons, teams, drivers, entries, races, settings = await asyncio.gather(
+            supabase_get(session, "seasons", {"select": "id,name,archived,created_at", "order": "created_at.desc", "limit": "500"}),
+            supabase_get(session, "teams", {"select": "id,name,emoji", "limit": "1000"}),
+            supabase_get(session, "drivers", {"select": "id,name,number", "limit": "2000"}),
+            supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "limit": "5000"}),
+            supabase_get(session, "races", {"select": "id,season_id,confirmed", "limit": "5000"}),
+            supabase_get(session, "league_settings", {"select": "discord_guild_id", "id": "eq.1", "limit": "1"}),
+        )
+        season = next((item for item in seasons if not item.get("archived")), None)
+        if season is None:
+            season = seasons[0] if seasons else None
+        if season is None:
+            return {"season": None, "rows": [], "discord_guild_id": settings[0].get("discord_guild_id") if settings else None}
+
+        season_id = season["id"]
+        season_entries = [entry for entry in entries if entry.get("season_id") == season_id]
+        confirmed_race_ids = [
+            race["id"] for race in races
+            if race.get("season_id") == season_id and race.get("confirmed")
+        ]
+        if confirmed_race_ids:
+            results = await supabase_get_all(session, "race_results", {
+                "select": "race_id,driver_id,team_id,position,points,status",
+                "race_id": f"in.({','.join(confirmed_race_ids)})",
+            })
+        else:
+            results = []
+
+    team_by_id = {team["id"]: team for team in teams}
+    driver_by_id = {driver["id"]: driver for driver in drivers}
+    if kind == "driver":
+        totals: dict[str, dict[str, Any]] = {
+            entry["driver_id"]: {"points": 0, "finishes": [], "team_id": entry["team_id"]}
+            for entry in season_entries
+        }
+        latest_result_by_driver: dict[str, dict[str, Any]] = {}
+        for result in results:
+            driver_id = result["driver_id"]
+            bucket = totals.setdefault(driver_id, {"points": 0, "finishes": [], "team_id": None})
+            bucket["points"] += int(result.get("points") or 0)
+            if result.get("status", "finished") == "finished" and isinstance(result.get("position"), int):
+                bucket["finishes"].append(result["position"])
+            latest_result_by_driver[driver_id] = result
+        for driver_id, bucket in totals.items():
+            if not bucket["team_id"] and driver_id in latest_result_by_driver:
+                bucket["team_id"] = latest_result_by_driver[driver_id].get("team_id")
+        records = [
+            {
+                "id": driver_id,
+                "name": driver_by_id.get(driver_id, {}).get("name", "Unknown driver"),
+                "points": values["points"],
+                "finishes": values["finishes"],
+                "team": team_by_id.get(values["team_id"]) if values["team_id"] else None,
+            }
+            for driver_id, values in totals.items()
+        ]
+    else:
+        totals = {
+            entry["team_id"]: {"points": 0, "finishes": []}
+            for entry in season_entries
+        }
+        for result in results:
+            team_id = result["team_id"]
+            bucket = totals.setdefault(team_id, {"points": 0, "finishes": []})
+            bucket["points"] += int(result.get("points") or 0)
+            if result.get("status", "finished") == "finished" and isinstance(result.get("position"), int):
+                bucket["finishes"].append(result["position"])
+        records = [
+            {
+                "id": team_id,
+                "name": team_by_id.get(team_id, {}).get("name", "Unknown team"),
+                "points": values["points"],
+                "finishes": values["finishes"],
+                "team": team_by_id.get(team_id),
+            }
+            for team_id, values in totals.items()
+        ]
+
+    max_position = max((position for row in records for position in row["finishes"]), default=20)
+    records.sort(key=lambda row: (
+        -row["points"],
+        *(-row["finishes"].count(position) for position in range(1, max_position + 1)),
+        row["name"].casefold(),
+    ))
+    return {
+        "season": season,
+        "rows": records,
+        "discord_guild_id": settings[0].get("discord_guild_id") if settings else None,
+    }
+
+
+def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any) -> discord.Embed:
+    lines = []
+    for index, row in enumerate(rows, 1):
+        team = row.get("team") or {}
+        emoji = resolve_stored_emoji(team.get("emoji"), guild_id) if team else ""
+        team_label = f" - {team.get('name', 'Unassigned')}" if team else " - Unassigned"
+        prefix = f"{emoji} " if emoji else ""
+        lines.append(f"{index}. {prefix}{row['name']}{team_label} | {row['points']}p")
+    description = "\n".join(lines) if lines else "No championship points have been recorded yet."
+    if len(description) > 4000:
+        description = description[:3990].rsplit("\n", 1)[0] + "\n…"
+    embed = discord.Embed(title=title, description=description, color=discord.Color.dark_blue())
+    embed.set_footer(text="Euro Formula League")
+    return embed
+
+
+async def load_next_race() -> dict[str, Any] | None:
+    now = datetime.now(timezone.utc)
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        races = await supabase_get(session, "races", {
+            "select": "id,season_id,round_number,name,starts_at,flag_emoji",
+            "starts_at": f"gt.{now.isoformat(timespec='seconds')}",
+            "order": "starts_at.asc",
+            "limit": "1",
+        })
+    return races[0] if races else None
+
+
 def custom_emoji(emoji_id: Any, emoji_name: Any, animated: Any = False, guild_id: Any = None) -> str:
     if emoji_id:
         try:
@@ -505,6 +628,76 @@ async def driver(interaction: discord.Interaction, user: discord.User | None = N
         embed=embed,
         view=view,
         ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+@tree.command(name="driv", description="Show the current Drivers' Championship standings.")
+async def driv(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        standings = await load_championship_standings("driver")
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load Drivers' Championship standings")
+        await interaction.followup.send("I couldn't load the championship standings right now. Please try again later.")
+        return
+    season = standings.get("season")
+    if season is None:
+        await interaction.followup.send("No championship season is available yet.")
+        return
+    await interaction.followup.send(embed=standings_embed(
+        f"Drivers' Championship — {season['name']}",
+        standings["rows"],
+        standings.get("discord_guild_id"),
+    ))
+
+
+@tree.command(name="const", description="Show the current Constructors' Championship standings.")
+async def const(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        standings = await load_championship_standings("team")
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load Constructors' Championship standings")
+        await interaction.followup.send("I couldn't load the championship standings right now. Please try again later.")
+        return
+    season = standings.get("season")
+    if season is None:
+        await interaction.followup.send("No championship season is available yet.")
+        return
+    await interaction.followup.send(embed=standings_embed(
+        f"Constructors' Championship — {season['name']}",
+        standings["rows"],
+        standings.get("discord_guild_id"),
+    ))
+
+
+@tree.command(name="next", description="Show the next upcoming EFL race and its start countdown.")
+async def next_race(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        race = await load_next_race()
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load the next EFL race")
+        await interaction.followup.send("I couldn't load the race calendar right now. Please try again later.")
+        return
+    if race is None:
+        await interaction.followup.send("No upcoming race is scheduled.")
+        return
+    try:
+        starts_at = datetime.fromisoformat(race["starts_at"].replace("Z", "+00:00"))
+        if starts_at.tzinfo is None:
+            starts_at = starts_at.replace(tzinfo=timezone.utc)
+        starts_at = starts_at.astimezone(timezone.utc)
+        timestamp = int(starts_at.timestamp())
+    except (KeyError, TypeError, ValueError):
+        log.exception("Invalid start time for race %s", race.get("id"))
+        await interaction.followup.send("The next race has an invalid start time in the calendar.")
+        return
+    flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
+    date_text = starts_at.strftime("%A, %d %B %Y · %H:%M UTC")
+    await interaction.followup.send(
+        f"**Round {race['round_number']}: {race['name']} {flag}**\n{date_text} · <t:{timestamp}:R>",
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
