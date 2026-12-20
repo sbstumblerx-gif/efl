@@ -563,14 +563,9 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
     dotd_driver_id = race.get("driver_of_the_day_id") or next(
         (row["driver_id"] for row in results if row.get("is_driver_of_the_day")), None
     )
-    season = await supabase_get(session, "seasons", {
-        "select": "id,name",
-        "id": f"eq.{race['season_id']}",
-        "limit": "1",
-    })
     return {
         "race": race,
-        "season_name": season[0]["name"] if season else "Unknown season",
+        "season_name": "Unknown season",
         "pole_driver": driver_by_id.get(pole_result["driver_id"]) if pole_result else None,
         "dotd_driver": driver_by_id.get(dotd_driver_id) if dotd_driver_id else None,
         "fastest_driver": driver_by_id.get(fastest_driver_id) if fastest_driver_id else None,
