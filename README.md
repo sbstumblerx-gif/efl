@@ -33,5 +33,8 @@ python bot.py
 - `/ping` — checks bot connectivity and latency.
 - `/botinfo` — displays basic bot status.
 - `/driver [user]` — displays an EFL driver's current-season profile. If user is omitted, the command checks the person who ran it. The selected Discord ID must be linked to a driver record in the EFL database. Profile buttons open race history and career statistics.
+- `/driv` — displays the current Drivers' Championship standings with linked team emojis.
+- `/const` — displays the current Constructors' Championship standings with team emojis.
+- `/next` — displays the next upcoming race, its UTC start time, and a live Discord countdown.
 
 The bot uses Discord global application commands. Newly synced commands may take some time to appear in every server.
