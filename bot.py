@@ -550,7 +550,6 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
             }),
             supabase_get_all(session, "seasons", {
                 "select": "id,name",
-                "id": f"eq.{race_id}",
             }),
         )
     if not races:
