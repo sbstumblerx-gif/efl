@@ -1059,7 +1059,10 @@ async def race_command(interaction: discord.Interaction, race: str | None = None
         await interaction.followup.send("That race could not be found. Run /race and choose a race from the list.")
         return
     view = RaceResultPager(data, interaction.user.id)
-    await interaction.followup.send(embed=race_result_embed(data), view=view if view.page_count > 1 else None)
+    if view.page_count > 1:
+        await interaction.followup.send(embed=race_result_embed(data), view=view)
+    else:
+        await interaction.followup.send(embed=race_result_embed(data))
 
 
 @tree.command(name="next", description="Show the next upcoming EFL race and its start countdown.")
