@@ -509,6 +509,235 @@ def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_
     return embed
 
 
+async def load_race_calendar() -> list[dict[str, Any]]:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        races, seasons = await asyncio.gather(
+            supabase_get_all(session, "races", {
+                "select": "id,season_id,round_number,name,starts_at,confirmed,flag_emoji",
+                "order": "starts_at.asc",
+            }),
+            supabase_get_all(session, "seasons", {
+                "select": "id,name,created_at",
+                "order": "created_at.desc",
+            }),
+        )
+    season_names = {season["id"]: season["name"] for season in seasons}
+    for race in races:
+        race["season_name"] = season_names.get(race["season_id"], "Unknown season")
+    return races
+
+
+async def load_race_details(race_id: str) -> dict[str, Any] | None:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        races, drivers, teams, results = await asyncio.gather(
+            supabase_get(session, "races", {
+                "select": "id,season_id,round_number,name,starts_at,confirmed,flag_emoji,pole_lap_time,fastest_lap_time,fastest_lap_driver_id,driver_of_the_day_id",
+                "id": f"eq.{race_id}",
+                "limit": "1",
+            }),
+            supabase_get_all(session, "drivers", {
+                "select": "id,name,number,nationality,number_emoji",
+            }),
+            supabase_get_all(session, "teams", {
+                "select": "id,name,emoji",
+            }),
+            supabase_get_all(session, "race_results", {
+                "select": "id,race_id,driver_id,team_id,position,points,status,qualifying_position,is_pole,is_fastest_lap,is_driver_of_the_day",
+                "race_id": f"eq.{race_id}",
+                "order": "position.asc",
+            }),
+        )
+    if not races:
+        return None
+    race = races[0]
+    driver_by_id = {driver["id"]: driver for driver in drivers}
+    team_by_id = {team["id"]: team for team in teams}
+    pole_result = next((row for row in results if row.get("is_pole")), None)
+    if pole_result is None:
+        pole_result = next((row for row in results if row.get("qualifying_position") == 1), None)
+    fastest_driver_id = race.get("fastest_lap_driver_id") or next(
+        (row["driver_id"] for row in results if row.get("is_fastest_lap")), None
+    )
+    dotd_driver_id = race.get("driver_of_the_day_id") or next(
+        (row["driver_id"] for row in results if row.get("is_driver_of_the_day")), None
+    )
+    season = await supabase_get(session, "seasons", {
+        "select": "id,name",
+        "id": f"eq.{race['season_id']}",
+        "limit": "1",
+    })
+    return {
+        "race": race,
+        "season_name": season[0]["name"] if season else "Unknown season",
+        "pole_driver": driver_by_id.get(pole_result["driver_id"]) if pole_result else None,
+        "dotd_driver": driver_by_id.get(dotd_driver_id) if dotd_driver_id else None,
+        "fastest_driver": driver_by_id.get(fastest_driver_id) if fastest_driver_id else None,
+        "results": [
+            {
+                **row,
+                "driver": driver_by_id.get(row["driver_id"]),
+                "team": team_by_id.get(row["team_id"]),
+            }
+            for row in results
+        ],
+    }
+
+
+def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 10) -> discord.Embed:
+    race = data["race"]
+    flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
+    embed = discord.Embed(
+        title=f"Round {race['round_number']}: {race['name']} {flag}",
+        color=discord.Color.dark_blue(),
+    )
+    embed.description = f"**{data['season_name']}** · {'Confirmed' if race.get('confirmed') else 'Unconfirmed'}"
+    pole = data.get("pole_driver")
+    dotd = data.get("dotd_driver")
+    fastest = data.get("fastest_driver")
+    embed.add_field(
+        name="Pole",
+        value=f"{pole['name']} · {race.get('pole_lap_time') or 'Lap time not set'}" if pole else "—",
+        inline=False,
+    )
+    embed.add_field(name="Driver of the day", value=dotd["name"] if dotd else "—", inline=True)
+    embed.add_field(
+        name="Fastest lap",
+        value=f"{fastest['name']} · {race.get('fastest_lap_time') or 'Lap time not set'}" if fastest else "—",
+        inline=True,
+    )
+    rows = data["results"]
+    start = page * page_size
+    selected = rows[start:start + page_size]
+    lines = []
+    for row in selected:
+        driver = row.get("driver") or {}
+        team = row.get("team") or {}
+        country = nationality_flag(driver.get("nationality"))
+        number_emoji = resolve_stored_emoji(driver.get("number_emoji"))
+        team_emoji = resolve_stored_emoji(team.get("emoji"))
+        identity = " ".join(part for part in (country, number_emoji) if part)
+        identity = f"{identity} " if identity else ""
+        team_suffix = f" {team_emoji}" if team_emoji else ""
+        status = row.get("status", "finished")
+        status_suffix = f" · {status.upper()}" if status != "finished" else ""
+        lines.append(
+            f"{row['position']}. {identity}{driver.get('name', 'Unknown driver')} - "
+            f"{team.get('name', 'Unknown team')}{team_suffix} | {row.get('points', 0)}p{status_suffix}"
+        )
+    embed.add_field(
+        name=f"Race result · {start + 1}–{start + len(selected)} of {len(rows)}" if rows else "Race result",
+        value="\n".join(lines) if lines else "No race results have been saved yet.",
+        inline=False,
+    )
+    embed.set_footer(text=f"Euro Formula League · Page {page + 1}/{max(1, (len(rows) + page_size - 1) // page_size)}")
+    return embed
+
+
+class RaceResultPager(discord.ui.View):
+    def __init__(self, data: dict[str, Any], owner_id: int):
+        super().__init__(timeout=180)
+        self.data = data
+        self.owner_id = owner_id
+        self.page = 0
+        self.page_count = max(1, (len(data["results"]) + 9) // 10)
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.previous.disabled = self.page <= 0
+        self.next.disabled = self.page >= self.page_count - 1
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who opened these race results can change pages.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="◀")
+    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = max(0, self.page - 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=race_result_embed(self.data, self.page), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, emoji="▶")
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = min(self.page_count - 1, self.page + 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=race_result_embed(self.data, self.page), view=self)
+
+
+class RaceCalendarPager(discord.ui.View):
+    def __init__(self, races: list[dict[str, Any]], owner_id: int):
+        super().__init__(timeout=180)
+        self.races = races
+        self.owner_id = owner_id
+        self.page = 0
+        self.page_count = max(1, (len(races) + 15) // 16)
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.previous.disabled = self.page <= 0
+        self.next.disabled = self.page >= self.page_count - 1
+
+    def embed(self) -> discord.Embed:
+        start = self.page * 16
+        lines = []
+        for race in self.races[start:start + 16]:
+            flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
+            state = "✓" if race.get("confirmed") else "·"
+            lines.append(f"**Round {race['round_number']}**: {race['name']} {flag} — {race['season_name']} {state}")
+        embed = discord.Embed(
+            title="EFL Race Calendar",
+            description="\n".join(lines) if lines else "No races have been scheduled yet.",
+            color=discord.Color.dark_blue(),
+        )
+        embed.set_footer(text=f"Euro Formula League · Page {self.page + 1}/{self.page_count} · ✓ Confirmed")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who opened this calendar can change pages.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="◀")
+    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = max(0, self.page - 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, emoji="▶")
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = min(self.page_count - 1, self.page + 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+
+async def race_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    try:
+        races = await load_race_calendar()
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load races for /race autocomplete")
+        return []
+    query = current.casefold().strip()
+    matches = [
+        race for race in races
+        if not query
+        or query in race["name"].casefold()
+        or query in race["season_name"].casefold()
+        or query == str(race["round_number"])
+        or f"round {race['round_number']}" in query
+    ]
+    return [
+        app_commands.Choice(
+            name=f"R{race['round_number']} · {race['name']} · {race['season_name']}"[:100],
+            value=race["id"],
+        )
+        for race in matches[:25]
+    ]
+
+
 async def load_next_race() -> dict[str, Any] | None:
     now = datetime.now(timezone.utc)
     timeout = aiohttp.ClientTimeout(total=15)
@@ -793,6 +1022,34 @@ async def const(interaction: discord.Interaction) -> None:
         standings.get("discord_guild_id"),
         team_only=True,
     ))
+
+
+@tree.command(name="race", description="List EFL races or show a race's full result.")
+@app_commands.describe(race="Choose a race to view its complete result. Leave empty to list all races.")
+@app_commands.autocomplete(race=race_autocomplete)
+async def race_command(interaction: discord.Interaction, race: str | None = None) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        if race is None:
+            races = await load_race_calendar()
+            if not races:
+                await interaction.followup.send("No races have been scheduled yet.")
+                return
+            view = RaceCalendarPager(races, interaction.user.id)
+            await interaction.followup.send(embed=view.embed(), view=view)
+            return
+
+        data = await load_race_details(race)
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load EFL race data")
+        await interaction.followup.send("I couldn't load the race data right now. Please try again later.")
+        return
+
+    if data is None:
+        await interaction.followup.send("That race could not be found. Run /race and choose a race from the list.")
+        return
+    view = RaceResultPager(data, interaction.user.id)
+    await interaction.followup.send(embed=race_result_embed(data), view=view if view.page_count > 1 else None)
 
 
 @tree.command(name="next", description="Show the next upcoming EFL race and its start countdown.")
