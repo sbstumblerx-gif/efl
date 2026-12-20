@@ -531,7 +531,7 @@ async def load_race_calendar() -> list[dict[str, Any]]:
 async def load_race_details(race_id: str) -> dict[str, Any] | None:
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        races, drivers, teams, results = await asyncio.gather(
+        races, drivers, teams, results, seasons = await asyncio.gather(
             supabase_get(session, "races", {
                 "select": "id,season_id,round_number,name,starts_at,confirmed,flag_emoji,pole_lap_time,fastest_lap_time,fastest_lap_driver_id,driver_of_the_day_id",
                 "id": f"eq.{race_id}",
@@ -547,6 +547,10 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
                 "select": "id,race_id,driver_id,team_id,position,points,status,qualifying_position,is_pole,is_fastest_lap,is_driver_of_the_day",
                 "race_id": f"eq.{race_id}",
                 "order": "position.asc",
+            }),
+            supabase_get_all(session, "seasons", {
+                "select": "id,name",
+                "id": f"eq.{race_id}",
             }),
         )
     if not races:
@@ -565,7 +569,7 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
     )
     return {
         "race": race,
-        "season_name": "Unknown season",
+        "season_name": next((item["name"] for item in seasons if item["id"] == race["season_id"]), "Unknown season"),
         "pole_driver": driver_by_id.get(pole_result["driver_id"]) if pole_result else None,
         "dotd_driver": driver_by_id.get(dotd_driver_id) if dotd_driver_id else None,
         "fastest_driver": driver_by_id.get(fastest_driver_id) if fastest_driver_id else None,
