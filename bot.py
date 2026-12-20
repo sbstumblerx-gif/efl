@@ -10,6 +10,7 @@ from typing import Any
 import aiohttp
 import discord
 from discord import app_commands
+from discord.ext import tasks
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,6 +25,9 @@ if not TOKEN:
 PORT = int(os.getenv("PORT", "10000"))
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://pxkbpbwyisdcxffmyzjr.supabase.co").rstrip("/")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+EFL_NOTIFICATION_TOKEN = os.getenv("EFL_NOTIFICATION_TOKEN")
+EFL_GUILD_ID = 1578832432428228771
+EFL_ANNOUNCEMENT_CHANNEL_ID = 1581700868246609971
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -38,19 +42,30 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.send_response(404)
                 body = json.dumps({"error": "The bot is not a member of this Discord server."}).encode("utf-8")
             else:
-                body = json.dumps({
-                    "guild_id": str(guild.id),
-                    "guild_name": guild.name,
-                    "roles": [
-                        {"id": str(role.id), "name": role.name, "color": role.color.value, "position": role.position, "managed": role.managed}
-                        for role in guild.roles if role.id != guild.id
-                    ],
-                    "emojis": [
-                        {"id": str(emoji.id), "name": emoji.name, "animated": emoji.animated, "available": emoji.available}
-                        for emoji in guild.emojis
-                    ],
-                }).encode("utf-8")
-                self.send_response(200)
+                if guild.id != EFL_GUILD_ID:
+                    self.send_response(404)
+                    body = json.dumps({"error": "This bot is configured for the EFL server only."}).encode("utf-8")
+                else:
+                    try:
+                        future = asyncio.run_coroutine_threadsafe(fetch_guild_members(guild), client.loop)
+                        members = future.result(timeout=20)
+                    except Exception:
+                        log.exception("Could not fetch Discord guild members")
+                        members = []
+                    body = json.dumps({
+                        "guild_id": str(guild.id),
+                        "guild_name": guild.name,
+                        "roles": [
+                            {"id": str(role.id), "name": role.name, "color": role.color.value, "position": role.position, "managed": role.managed}
+                            for role in guild.roles if role.id != guild.id
+                        ],
+                        "emojis": [
+                            {"id": str(emoji.id), "name": emoji.name, "animated": emoji.animated, "available": emoji.available}
+                            for emoji in guild.emojis
+                        ],
+                        "members": members,
+                    }).encode("utf-8")
+                    self.send_response(200)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -106,6 +121,7 @@ def start_health_server() -> None:
 
 
 intents = discord.Intents.default()
+intents.members = True
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 
@@ -128,6 +144,76 @@ async def supabase_get(session: aiohttp.ClientSession, table: str, params: dict[
         if not isinstance(payload, list):
             raise SupabaseReadError(f"Unexpected response from Supabase table {table}.")
         return payload
+
+
+async def supabase_rpc(session: aiohttp.ClientSession, function: str, payload: dict[str, Any]) -> Any:
+    if not SUPABASE_PUBLISHABLE_KEY:
+        raise SupabaseReadError("The bot's Supabase publishable key is not configured in Render.")
+    headers = {"apikey": SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json"}
+    url = f"{SUPABASE_URL}/rest/v1/rpc/{function}"
+    async with session.post(url, json=payload, headers=headers) as response:
+        if response.status >= 400:
+            detail = await response.text()
+            raise SupabaseReadError(f"Supabase RPC {function} failed ({response.status}): {detail[:300]}")
+        if response.content_length == 0:
+            return None
+        return await response.json()
+
+
+async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
+    members: list[dict[str, str]] = []
+    async for member in guild.fetch_members(limit=None):
+        if member.bot:
+            continue
+        members.append({"id": str(member.id), "name": member.display_name, "username": member.name})
+    return members
+
+
+@tasks.loop(seconds=20)
+async def dispatch_market_notifications() -> None:
+    if not EFL_NOTIFICATION_TOKEN or not client.is_ready():
+        return
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        try:
+            rows = await supabase_rpc(session, "claim_efl_discord_notifications", {"p_token": EFL_NOTIFICATION_TOKEN})
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not claim EFL market notifications")
+            return
+        channel = client.get_channel(EFL_ANNOUNCEMENT_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(EFL_ANNOUNCEMENT_CHANNEL_ID)
+            except (discord.HTTPException, discord.Forbidden):
+                log.exception("Could not access EFL announcement channel")
+                return
+        for row in rows or []:
+            notification_id = row["id"]
+            try:
+                role_id = row.get("team_role_id")
+                driver_id = row.get("driver_discord_id")
+                if not role_id or not driver_id:
+                    raise ValueError("The team role or driver's Discord account is not configured.")
+                emoji = resolve_stored_emoji(row.get("team_emoji"), EFL_GUILD_ID)
+                prefix = f"{emoji} " if emoji else ""
+                content = f"{prefix}<@&{role_id}> just {row['event_type']} <@{driver_id}>"
+                await channel.send(content, allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False))
+                await supabase_rpc(session, "complete_efl_discord_notification", {
+                    "p_token": EFL_NOTIFICATION_TOKEN, "p_notification_id": notification_id, "p_error": None,
+                })
+            except Exception as exc:
+                log.exception("Could not deliver EFL market notification %s", notification_id)
+                try:
+                    await supabase_rpc(session, "complete_efl_discord_notification", {
+                        "p_token": EFL_NOTIFICATION_TOKEN, "p_notification_id": notification_id, "p_error": str(exc),
+                    })
+                except Exception:
+                    log.exception("Could not release EFL market notification %s", notification_id)
+
+
+@dispatch_market_notifications.before_loop
+async def before_market_notifications() -> None:
+    await client.wait_until_ready()
 
 
 async def supabase_get_all(
@@ -742,6 +828,8 @@ async def next_race(interaction: discord.Interaction) -> None:
 @client.event
 async def on_ready() -> None:
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
+    if not dispatch_market_notifications.is_running():
+        dispatch_market_notifications.start()
     try:
         synced = await tree.sync()
         log.info("Synced %s global application command(s)", len(synced))
