@@ -467,7 +467,7 @@ def nationality_flag(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
     country = value.strip().casefold()
-    if country in {"rest of the world", "world", "international"}:
+    if country in {"row", "rest of the world", "world", "international"}:
         return "🌍"
     aliases = {
         "finland": "FI", "suomi": "FI", "united kingdom": "GB", "uk": "GB", "great britain": "GB",
