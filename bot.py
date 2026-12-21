@@ -966,7 +966,7 @@ async def botinfo(interaction: discord.Interaction) -> None:
 @app_commands.describe(user="Choose another Discord user (optional).")
 async def driver(interaction: discord.Interaction, user: discord.User | None = None) -> None:
     target = user or interaction.user
-    await interaction.response.defer(, thinking=True)
+    await interaction.response.defer(thinking=True)
     try:
         profile = await load_driver_profile(target.id)
     except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
