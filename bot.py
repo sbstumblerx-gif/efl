@@ -660,8 +660,8 @@ class RaceResultPager(discord.ui.View):
         self.next.disabled = self.page >= self.page_count - 1
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("Only the person who opened these race results can change pages.", ephemeral=True)
+        if interaction.guild_id != EFL_GUILD_ID:
+            await interaction.response.send_message("These controls are available only in the EFL server.")
             return False
         return True
 
@@ -706,8 +706,8 @@ class RaceCalendarPager(discord.ui.View):
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("Only the person who opened this calendar can change pages.", ephemeral=True)
+        if interaction.guild_id != EFL_GUILD_ID:
+            await interaction.response.send_message("These controls are available only in the EFL server.")
             return False
         return True
 
@@ -886,8 +886,8 @@ class RaceHistoryPager(discord.ui.View):
         return f"Race history · Page {self.page + 1}/{self.page_count}"
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("Only the person who opened this history can change its pages.", ephemeral=True)
+        if interaction.guild_id != EFL_GUILD_ID:
+            await interaction.response.send_message("These controls are available only in the EFL server.")
             return False
         return True
 
@@ -912,8 +912,8 @@ class DriverProfileView(discord.ui.View):
         self.owner_id = owner_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("Only the person who opened this driver profile can use its buttons.", ephemeral=True)
+        if interaction.guild_id != EFL_GUILD_ID:
+            await interaction.response.send_message("These controls are available only in the EFL server.")
             return False
         return True
 
@@ -921,32 +921,33 @@ class DriverProfileView(discord.ui.View):
     async def race_history(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         history = self.profile["history"]
         if not history:
-            await interaction.response.send_message("This driver has no race results yet.", ephemeral=True)
+            await interaction.response.send_message("This driver has no race results yet.")
             return
         pager = RaceHistoryPager(history, self.owner_id)
         await interaction.response.send_message(
             content=f"Race history · {self.profile['driver']['name']} · Page 1/{pager.page_count}",
             embeds=pager.embeds(),
             view=pager,
-            ephemeral=True,
         )
 
     @discord.ui.button(label="Career stats", style=discord.ButtonStyle.secondary)
     async def career_stats(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_message(
             embed=driver_embed(self.profile, self.target, career=True),
-            ephemeral=True,
         )
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="ping", description="Check whether the EFL bot is online.")
 async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(
         f"🏁 EFL Bot is online! Latency: {round(client.latency * 1000)} ms",
-        ephemeral=True,
     )
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="botinfo", description="Show basic information about the EFL bot.")
 async def botinfo(interaction: discord.Interaction) -> None:
     embed = discord.Embed(
@@ -956,21 +957,22 @@ async def botinfo(interaction: discord.Interaction) -> None:
     )
     embed.add_field(name="Status", value="🟢 Online", inline=True)
     embed.add_field(name="Latency", value=f"{round(client.latency * 1000)} ms", inline=True)
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="driver", description="Show an EFL driver's profile and statistics.")
 @app_commands.describe(user="Choose another Discord user (optional).")
 async def driver(interaction: discord.Interaction, user: discord.User | None = None) -> None:
     target = user or interaction.user
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    await interaction.response.defer(, thinking=True)
     try:
         profile = await load_driver_profile(target.id)
     except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
         log.exception("Could not load EFL driver profile for Discord ID %s", target.id)
         await interaction.followup.send(
             "I couldn't load the EFL driver database right now. Please try again later.",
-            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         return
@@ -978,21 +980,21 @@ async def driver(interaction: discord.Interaction, user: discord.User | None = N
     if profile is None:
         await interaction.followup.send(
             f"@{discord.utils.escape_mentions(target.display_name)} is not registered as an EFL driver.",
-            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         return
 
     embed = driver_embed(profile, target)
-    view = DriverProfileView(profile, target, interaction.user.id)
+    view = DriverProfileView(profile, target, interaction.user.id) if interaction.guild_id == EFL_GUILD_ID else None
     await interaction.followup.send(
         embed=embed,
         view=view,
-        ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="driv", description="Show the current Drivers' Championship standings.")
 async def driv(interaction: discord.Interaction) -> None:
     await interaction.response.defer(thinking=True)
@@ -1013,6 +1015,8 @@ async def driv(interaction: discord.Interaction) -> None:
     ))
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="const", description="Show the current Constructors' Championship standings.")
 async def const(interaction: discord.Interaction) -> None:
     await interaction.response.defer(thinking=True)
@@ -1034,6 +1038,8 @@ async def const(interaction: discord.Interaction) -> None:
     ))
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="race", description="List EFL races or show a race's full result.")
 @app_commands.describe(race="Choose a race to view its complete result. Leave empty to list all races.")
 @app_commands.autocomplete(race=race_autocomplete)
@@ -1046,7 +1052,12 @@ async def race_command(interaction: discord.Interaction, race: str | None = None
                 await interaction.followup.send("No races have been scheduled yet.")
                 return
             view = RaceCalendarPager(races, interaction.user.id)
-            await interaction.followup.send(embed=view.embed(), view=view)
+            if interaction.guild_id == EFL_GUILD_ID:
+                await interaction.followup.send(embed=view.embed(), view=view)
+            else:
+                for page in range(view.page_count):
+                    view.page = page
+                    await interaction.followup.send(embed=view.embed())
             return
 
         data = await load_race_details(race)
@@ -1059,12 +1070,15 @@ async def race_command(interaction: discord.Interaction, race: str | None = None
         await interaction.followup.send("That race could not be found. Run /race and choose a race from the list.")
         return
     view = RaceResultPager(data, interaction.user.id)
-    if view.page_count > 1:
+    if interaction.guild_id == EFL_GUILD_ID and view.page_count > 1:
         await interaction.followup.send(embed=race_result_embed(data), view=view)
     else:
-        await interaction.followup.send(embed=race_result_embed(data))
+        for page in range(view.page_count):
+            await interaction.followup.send(embed=race_result_embed(data, page))
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="next", description="Show the next upcoming EFL race and its start countdown.")
 async def next_race(interaction: discord.Interaction) -> None:
     await interaction.response.defer(thinking=True)
