@@ -1,6 +1,6 @@
 # EFL Discord Bot
 
-The official Euro Formula League Discord bot.
+The official Euro Formula League bot. All information commands reply publicly and support both server installs and User Installs in servers, DMs, and group DMs.
 
 ## Requirements
 
@@ -30,11 +30,20 @@ python bot.py
 
 ## Slash commands
 
+All commands below are public (not ephemeral) and can be used from a server, a direct message, or a group DM when the app is installed for the user.
+
 - `/ping` — checks bot connectivity and latency.
 - `/botinfo` — displays basic bot status.
-- `/driver [user]` — displays an EFL driver's current-season profile. If user is omitted, the command checks the person who ran it. The selected Discord ID must be linked to a driver record in the EFL database. Profile buttons open race history and career statistics.
-- `/driv` — displays the current Drivers' Championship standings with linked team emojis.
-- `/const` — displays the current Constructors' Championship standings with team emojis.
+- `/driver [user]` — displays an EFL driver's current-season profile. If user is omitted, the command checks the person who ran it.
+- `/driv` — displays the current Drivers' Championship standings.
+- `/const` — displays the current Constructors' Championship standings.
+- `/race [race]` — displays the EFL race calendar or a selected race's full result.
 - `/next` — displays the next upcoming race, its UTC start time, and a live Discord countdown.
 
-The bot uses Discord global application commands. Newly synced commands may take some time to appear in every server.
+Driver profile buttons (Race history and Career stats), race calendar pagination, and race-result pagination are only attached and usable in the EFL server. The same information commands remain available in DMs and group DMs without interactive controls; multi-page race information is sent as static pages there.
+
+## Discord application settings
+
+Enable **User Install** in the Discord Developer Portal's Installation settings. The commands declare both Guild Install and User Install support, and allow server, bot-DM, and private-channel contexts. The bot must still be installed in the EFL server for EFL-server-only buttons and pagers to work.
+
+The bot uses Discord global application commands. Newly synced commands may take some time to appear in every context.
