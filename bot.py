@@ -1363,6 +1363,11 @@ async def on_ready() -> None:
     try:
         synced = await tree.sync()
         log.info("Synced %s global application command(s)", len(synced))
+        # Remove stale guild-specific copies; all commands remain globally registered.
+        efl_guild = discord.Object(id=EFL_GUILD_ID)
+        tree.clear_commands(guild=efl_guild)
+        cleared = await tree.sync(guild=efl_guild)
+        log.info("Cleared stale EFL guild command copies; %s guild-specific command(s) remain", len(cleared))
     except Exception:
         log.exception("Failed to sync application commands")
 
