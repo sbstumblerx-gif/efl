@@ -1013,6 +1013,152 @@ async def compare(interaction: discord.Interaction, driver1: discord.User, drive
     await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
+
+
+async def load_career_records() -> dict[str, Any]:
+    timeout = aiohttp.ClientTimeout(total=25)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        drivers, teams, races = await asyncio.gather(
+            supabase_get_all(session, "drivers", {
+                "select": "id,name,discord_id,nationality,number_emoji",
+                "order": "name.asc",
+            }),
+            supabase_get_all(session, "teams", {
+                "select": "id,name,emoji",
+            }),
+            supabase_get_all(session, "races", {
+                "select": "id,starts_at",
+                "order": "starts_at.asc",
+            }),
+        )
+        race_ids = [race["id"] for race in races]
+        if race_ids:
+            results = await supabase_get_all(session, "race_results", {
+                "select": "race_id,driver_id,team_id,position,points,is_pole,is_fastest_lap,is_driver_of_the_day",
+                "race_id": f"in.({','.join(race_ids)})",
+            })
+        else:
+            results = []
+
+    driver_by_id = {driver["id"]: driver for driver in drivers}
+    team_by_id = {team["id"]: team for team in teams}
+    race_by_id = {race["id"]: race for race in races}
+    totals: dict[str, dict[str, Any]] = {
+        driver["id"]: {
+            "wins": 0, "podiums": 0, "races": 0, "poles": 0,
+            "dotd": 0, "fastest_laps": 0, "points": 0,
+            "team_id": None, "latest_team_time": "",
+        }
+        for driver in drivers
+    }
+    for result in results:
+        driver_id = result.get("driver_id")
+        if driver_id not in totals:
+            continue
+        values = totals[driver_id]
+        position = result.get("position")
+        values["wins"] += int(position == 1)
+        values["podiums"] += int(isinstance(position, int) and 1 <= position <= 3)
+        values["races"] += 1
+        values["poles"] += int(bool(result.get("is_pole")))
+        values["dotd"] += int(bool(result.get("is_driver_of_the_day")))
+        values["fastest_laps"] += int(bool(result.get("is_fastest_lap")))
+        values["points"] += int(result.get("points") or 0)
+        race_time = race_by_id.get(result.get("race_id"), {}).get("starts_at", "")
+        if race_time >= values["latest_team_time"] and result.get("team_id"):
+            values["latest_team_time"] = race_time
+            values["team_id"] = result["team_id"]
+
+    categories = [
+        ("wins", "Most wins", "🏆"),
+        ("podiums", "Most podiums", "🥇"),
+        ("races", "Most races", "🏁"),
+        ("poles", "Most poles", " pole"),
+        ("dotd", "Most DOTD", "🌟"),
+        ("fastest_laps", "Most fastest laps", "⚡"),
+        ("points", "Most points", "💎"),
+    ]
+    rankings: dict[str, list[dict[str, Any]]] = {}
+    for key, _, _ in categories:
+        ranked = []
+        for driver_id, values in totals.items():
+            if values[key] <= 0:
+                continue
+            driver = driver_by_id[driver_id]
+            ranked.append({
+                "id": driver_id,
+                "name": driver.get("name") or "Unknown driver",
+                "discord_id": driver.get("discord_id"),
+                "nationality": driver.get("nationality"),
+                "number_emoji": driver.get("number_emoji"),
+                "team": team_by_id.get(values["team_id"]),
+                "value": values[key],
+            })
+        ranked.sort(key=lambda row: (-row["value"], str(row["name"]).casefold()))
+        rankings[key] = ranked
+    return {"categories": categories, "rankings": rankings}
+
+
+def ordinal_rank(number: int) -> str:
+    if 10 <= number % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@tree.command(name="records", description="Show the all-time EFL career records.")
+async def records_command(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        data = await load_career_records()
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load EFL career records")
+        await interaction.followup.send("I couldn't load the career records right now. Please try again later.")
+        return
+
+    embed = discord.Embed(
+        title="🏆 EFL Career Records",
+        description="All-time driver records across every season.",
+        color=discord.Color.dark_blue(),
+    )
+    for key, title, marker in data["categories"]:
+        ranked = data["rankings"][key]
+        lines = []
+        for index, row in enumerate(ranked[:3], 1):
+            driver = discord.utils.escape_markdown(str(row["name"]))
+            flag = nationality_flag(row.get("nationality"))
+            number_emoji = resolve_stored_emoji(row.get("number_emoji"), EFL_GUILD_ID)
+            team = row.get("team") or {}
+            team_emoji = resolve_stored_emoji(team.get("emoji"), EFL_GUILD_ID) if team else ""
+            team_name = discord.utils.escape_markdown(str(team.get("name") or ""))
+            identity = " ".join(part for part in (flag, number_emoji) if part)
+            identity = f"{identity} " if identity else ""
+            team_suffix = f" · {team_emoji} {team_name}".rstrip() if team_name else ""
+            medal = ("🥇", "🥈", "🥉")[index - 1]
+            lines.append(f"{medal} {identity}**{driver}**{team_suffix} — **{row['value']}**")
+
+        own_driver = next(
+            (row for row in ranked if row.get("discord_id") and str(row["discord_id"]) == str(interaction.user.id)),
+            None,
+        )
+        if own_driver:
+            own_index = next((i for i, row in enumerate(ranked, 1) if row["id"] == own_driver["id"]), None)
+            if own_index and own_index > 3:
+                own_name = discord.utils.escape_mentions(interaction.user.display_name)
+                lines.append(f"\n*{own_name}: {ordinal_rank(own_index)}*")
+
+        embed.add_field(
+            name=f"{marker} {title}".strip(),
+            value="\n".join(lines) if lines else "No records yet.",
+            inline=True,
+        )
+    embed.set_footer(text="Euro Formula League · Career statistics")
+    await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="ping", description="Check whether the EFL bot is online.")
