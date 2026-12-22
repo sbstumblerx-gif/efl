@@ -684,7 +684,8 @@ class RaceCalendarPager(discord.ui.View):
         self.races = races
         self.owner_id = owner_id
         self.page = 0
-        self.page_count = max(1, (len(races) + 15) // 16)
+        self.page_size = 10
+        self.page_count = max(1, (len(races) + self.page_size - 1) // self.page_size)
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -692,14 +693,25 @@ class RaceCalendarPager(discord.ui.View):
         self.next.disabled = self.page >= self.page_count - 1
 
     def embed(self) -> discord.Embed:
-        start = self.page * 16
+        start = self.page * self.page_size
         lines = []
-        for race in self.races[start:start + 16]:
+        for race in self.races[start:start + self.page_size]:
             flag = resolve_stored_emoji(race.get("flag_emoji")) or "🏁"
-            lines.append(f"**Round {race['round_number']}**: {race['name']} {flag} — {race['season_name']}")
+            try:
+                starts_at = datetime.fromisoformat(race["starts_at"].replace("Z", "+00:00"))
+                if starts_at.tzinfo is None:
+                    starts_at = starts_at.replace(tzinfo=timezone.utc)
+                timestamp = int(starts_at.timestamp())
+                date_line = f"<t:{timestamp}:F> · <t:{timestamp}:R>"
+            except (KeyError, TypeError, ValueError):
+                date_line = "Date not set"
+            lines.append(
+                f"**Round {race['round_number']} · {race['name']}** {flag}\n"
+                f"{date_line} · {race['season_name']}"
+            )
         embed = discord.Embed(
             title="EFL Race Calendar",
-            description="\n".join(lines) if lines else "No races have been scheduled yet.",
+            description="\n\n".join(lines) if lines else "No races have been scheduled yet.",
             color=discord.Color.dark_blue(),
         )
         embed.set_footer(text=f"Euro Formula League · Page {self.page + 1}/{self.page_count}")
@@ -1139,6 +1151,30 @@ async def race_command(interaction: discord.Interaction, race: str | None = None
     else:
         for page in range(view.page_count):
             await interaction.followup.send(embed=race_result_embed(data, page))
+
+
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@tree.command(name="calendar", description="Show the full EFL race calendar with dates and countdowns.")
+async def calendar_command(interaction: discord.Interaction) -> None:
+    await interaction.response.defer(thinking=True)
+    try:
+        races = await load_race_calendar()
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load EFL race calendar")
+        await interaction.followup.send("I couldn't load the race calendar right now. Please try again later.")
+        return
+    if not races:
+        await interaction.followup.send("No races have been scheduled yet.")
+        return
+
+    view = RaceCalendarPager(races, interaction.user.id)
+    if interaction.guild_id == EFL_GUILD_ID:
+        await interaction.followup.send(embed=view.embed(), view=view)
+    else:
+        for page in range(view.page_count):
+            view.page = page
+            await interaction.followup.send(embed=view.embed())
 
 
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
