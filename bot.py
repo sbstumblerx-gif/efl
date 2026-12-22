@@ -1073,7 +1073,7 @@ async def load_career_records() -> dict[str, Any]:
         ("wins", "Most wins", "🏆"),
         ("podiums", "Most podiums", "🥇"),
         ("races", "Most races", "🏁"),
-        ("poles", "Most poles", " pole"),
+        ("poles", "Most poles", "🎯"),
         ("dotd", "Most DOTD", "🌟"),
         ("fastest_laps", "Most fastest laps", "⚡"),
         ("points", "Most points", "💎"),
