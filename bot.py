@@ -256,7 +256,7 @@ async def load_driver_profile(discord_id: int) -> dict[str, Any] | None:
     timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         drivers = await supabase_get(session, "drivers", {
-            "select": "id,name,number,discord_id",
+            "select": "id,name,number,discord_id,nationality,number_emoji",
             "discord_id": f"eq.{discord_id}",
             "limit": "1",
         })
@@ -935,6 +935,70 @@ class DriverProfileView(discord.ui.View):
         await interaction.response.send_message(
             embed=driver_embed(self.profile, self.target, career=True),
         )
+
+
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
+@tree.command(name="compare", description="Compare two EFL drivers' season and career statistics.")
+@app_commands.describe(driver1="First EFL driver", driver2="Second EFL driver")
+async def compare(interaction: discord.Interaction, driver1: discord.User, driver2: discord.User) -> None:
+    if driver1.id == driver2.id:
+        await interaction.response.send_message("Choose two different drivers to compare.")
+        return
+    await interaction.response.defer(thinking=True)
+    try:
+        first, second = await asyncio.gather(
+            load_driver_profile(driver1.id),
+            load_driver_profile(driver2.id),
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+        log.exception("Could not load drivers for /compare")
+        await interaction.followup.send("I couldn't load the driver comparison right now. Please try again later.")
+        return
+    missing = [
+        f"@{discord.utils.escape_mentions(user.display_name)}"
+        for user, profile in ((driver1, first), (driver2, second)) if profile is None
+    ]
+    if missing:
+        await interaction.followup.send(
+            f"These users are not registered EFL drivers: {', '.join(missing)}.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    season_name = (first.get("season") or second.get("season") or {}).get("name", "Current season")
+    embed = discord.Embed(
+        title=f"Driver comparison · {season_name}",
+        color=discord.Color.dark_blue(),
+    )
+    for user, profile in ((driver1, first), (driver2, second)):
+        driver_data = profile["driver"]
+        team = profile.get("team")
+        guild_id = profile.get("discord_guild_id")
+        team_emoji = resolve_stored_emoji(team.get("emoji"), guild_id) if team else ""
+        team_name = team.get("name", "Unassigned") if team else "Unassigned"
+        country = nationality_flag(driver_data.get("nationality"))
+        number_emoji = resolve_stored_emoji(driver_data.get("number_emoji"), guild_id)
+        identity = " ".join(part for part in (country, number_emoji) if part)
+        display_name = discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name))
+        season = profile["season_stats"]
+        career = profile["career_stats"]
+        rank = f"P{profile['wdc_position']}" if profile.get("wdc_position") else "Unranked"
+        team_label = f"{team_emoji} {team_name}".strip()
+        value = (
+            f"**Team:** {team_label}\n"
+            f"**Championship:** {rank} · {season['points']} pts\n"
+            f"**Season:** {season['wins']} wins · {season['podiums']} podiums · "
+            f"{season['poles']} poles\n"
+            f"**Season extras:** {season['dotd']} DOTD · {season['fastest_laps']} fastest laps · "
+            f"{season['participations']} starts\n"
+            f"**Career:** {career['points']} pts · {career['wins']} wins · "
+            f"{career['podiums']} podiums · {career['poles']} poles · "
+            f"{career['participations']} starts"
+        )
+        embed.add_field(name=f"{identity} {display_name}".strip(), value=value, inline=True)
+    embed.set_footer(text="Euro Formula League · Statistics based on saved race results")
+    await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
