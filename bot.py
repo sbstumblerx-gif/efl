@@ -1207,12 +1207,13 @@ async def driver(interaction: discord.Interaction, user: discord.User | None = N
         return
 
     embed = driver_embed(profile, target)
-    view = DriverProfileView(profile, target, interaction.user.id) if interaction.guild_id == EFL_GUILD_ID else None
-    await interaction.followup.send(
-        embed=embed,
-        view=view,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
+    send_kwargs: dict[str, Any] = {
+        "embed": embed,
+        "allowed_mentions": discord.AllowedMentions.none(),
+    }
+    if interaction.guild_id == EFL_GUILD_ID:
+        send_kwargs["view"] = DriverProfileView(profile, target, interaction.user.id)
+    await interaction.followup.send(**send_kwargs)
 
 
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
