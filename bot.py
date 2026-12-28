@@ -28,6 +28,8 @@ SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY")
 EFL_NOTIFICATION_TOKEN = os.getenv("EFL_NOTIFICATION_TOKEN")
 EFL_GUILD_ID = 1578832432428228771
 EFL_ANNOUNCEMENT_CHANNEL_ID = 1581700868246609971
+EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
+EFL_HEALTH_URL = "https://efl-discord-bot-4sir.onrender.com/health"
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -118,6 +120,46 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 def bot_ready() -> bool:
     return bool(client.is_ready())
+
+
+def render_wakeup_view() -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(
+        label="Wake up EFL Bot",
+        style=discord.ButtonStyle.link,
+        url=EFL_HEALTH_URL,
+        emoji="🔄",
+    ))
+    return view
+
+
+async def ensure_render_wakeup_message() -> None:
+    channel = client.get_channel(EFL_WAKEUP_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await client.fetch_channel(EFL_WAKEUP_CHANNEL_ID)
+        except (discord.HTTPException, discord.Forbidden):
+            log.exception("Could not access the EFL Render wake-up channel")
+            return
+
+    if not hasattr(channel, "history") or not hasattr(channel, "send"):
+        log.error("EFL Render wake-up channel does not support messages")
+        return
+
+    message_text = (
+        "🏁 **Keep EFL Bot awake**\\n"
+        "If the bot is sleeping, press the button below to send a wake-up request to Render."
+    )
+    try:
+        async for message in channel.history(limit=50):
+            if client.user and message.author.id == client.user.id and message.content == message_text:
+                await message.edit(view=render_wakeup_view())
+                log.info("Updated the existing EFL Render wake-up message")
+                return
+        await channel.send(message_text, view=render_wakeup_view())
+        log.info("Posted the EFL Render wake-up message in channel %s", EFL_WAKEUP_CHANNEL_ID)
+    except (discord.HTTPException, discord.Forbidden):
+        log.exception("Could not create or update the EFL Render wake-up message")
 
 
 def start_health_server() -> None:
@@ -1642,6 +1684,7 @@ async def next_race(interaction: discord.Interaction) -> None:
 @client.event
 async def on_ready() -> None:
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
+    await ensure_render_wakeup_message()
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
     try:
