@@ -29,11 +29,16 @@ EFL_NOTIFICATION_TOKEN = os.getenv("EFL_NOTIFICATION_TOKEN")
 EFL_GUILD_ID = 1578832432428228771
 EFL_ANNOUNCEMENT_CHANNEL_ID = 1581700868246609971
 EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
-EFL_HEALTH_URL = "https://efl-discord-bot-4sir.onrender.com/health"
+EFL_WAKE_URL = "https://efl-discord-bot-4sir.onrender.com/wake"
 
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path == "/wake":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/discord/guilds/") and self.path.endswith("/resources"):
             try:
                 guild_id = int(self.path.split("/")[3])
@@ -127,7 +132,7 @@ def render_wakeup_view() -> discord.ui.View:
     view.add_item(discord.ui.Button(
         label="Wake up EFL Bot",
         style=discord.ButtonStyle.link,
-        url=EFL_HEALTH_URL,
+        url=EFL_WAKE_URL,
         emoji="🔄",
     ))
     return view
