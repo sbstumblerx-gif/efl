@@ -1429,9 +1429,8 @@ class SignupRolesSelect(discord.ui.Select):
         await interaction.response.defer()
 
 
-@app_commands.guild_only()
 @app_commands.allowed_contexts(guilds=True)
-@app_commands.allowed_installs(guilds=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="signup", description="Submit your EFL driver, reserve or principal application.")
 async def signup(interaction: discord.Interaction) -> None:
     if interaction.guild_id != EFL_GUILD_ID:
@@ -1646,14 +1645,14 @@ async def on_ready() -> None:
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
     try:
-        # Register commands directly to the EFL server for immediate availability.
-        # Keep the global registrations too, for the commands intended to work elsewhere.
+        # Keep one global command definition per command. Remove legacy guild-scoped
+        # duplicates left by previous deployments, then sync only the global commands.
+        efl_guild = discord.Object(id=EFL_GUILD_ID)
+        tree.clear_commands(guild=efl_guild)
+        cleared = await tree.sync(guild=efl_guild)
+        log.info("Removed %s legacy EFL guild-specific command(s)", len(cleared))
         synced = await tree.sync()
         log.info("Synced %s global application command(s)", len(synced))
-        efl_guild = discord.Object(id=EFL_GUILD_ID)
-        tree.copy_global_to(guild=efl_guild)
-        guild_synced = await tree.sync(guild=efl_guild)
-        log.info("Synced %s EFL guild application command(s)", len(guild_synced))
     except Exception:
         log.exception("Failed to sync application commands")
 
