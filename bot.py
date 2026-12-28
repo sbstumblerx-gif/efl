@@ -1166,6 +1166,283 @@ async def records_command(interaction: discord.Interaction) -> None:
     await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
+SIGNUP_APPLICATION_CHANNEL_ID = 1579463780415311925
+
+
+async def load_signup_teams() -> list[dict[str, Any]]:
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        return await supabase_get(
+            session,
+            "teams",
+            {"select": "id,name,emoji", "order": "name.asc", "limit": "1000"},
+        )
+
+
+def signup_clean(value: str, limit: int = 100) -> str:
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(value.strip()))[:limit]
+
+
+class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
+    driver_name = discord.ui.TextInput(
+        label="Driver name for standings and posters",
+        placeholder="Your preferred driver name",
+        min_length=1,
+        max_length=50,
+    )
+    numbers = discord.ui.TextInput(
+        label="3 desired driver numbers, in order",
+        placeholder="Example: 88, 27, 11",
+        min_length=5,
+        max_length=20,
+    )
+    nationality = discord.ui.TextInput(
+        label="Nationality (optional)",
+        placeholder="Example: Finnish",
+        required=False,
+        max_length=50,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        raw_numbers = self.numbers.value.strip()
+        number_parts = [part.strip().lstrip("#") for part in raw_numbers.split(",")]
+        if len(number_parts) == 1:
+            number_parts = raw_numbers.split()
+        if (
+            len(number_parts) != 3
+            or any(not part.isdigit() or not 1 <= int(part) <= 99 for part in number_parts)
+            or len(set(number_parts)) != 3
+        ):
+            await interaction.response.send_message(
+                "Enter exactly three different driver numbers from 1 to 99, in preference order. Example: `88, 27, 11`.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            teams = await load_signup_teams()
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not load teams for /signup")
+            await interaction.response.send_message(
+                "I couldn't load the EFL team list right now. Please try /signup again later.",
+                ephemeral=True,
+            )
+            return
+
+        if not teams:
+            await interaction.response.send_message(
+                "There are no EFL teams available for applications right now. Please contact an administrator.",
+                ephemeral=True,
+            )
+            return
+        if len(teams) > 25:
+            await interaction.response.send_message(
+                "The EFL team list is too large for the application selector. Please contact an administrator.",
+                ephemeral=True,
+            )
+            return
+
+        details = {
+            "driver_name": self.driver_name.value.strip(),
+            "numbers": [int(number) for number in number_parts],
+            "nationality": self.nationality.value.strip(),
+        }
+        view = SignupApplicationView(interaction.user.id, details, teams)
+        await interaction.response.send_message(
+            "**Step 2 of 2 — Team interests and role**\n"
+            "Choose your first team interest and role. The second team interest is optional.",
+            view=view,
+            ephemeral=True,
+        )
+
+
+class SignupApplicationView(discord.ui.View):
+    def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]]):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.details = details
+        self.teams = {str(team["id"]): team for team in teams}
+        self.first_team_id: str | None = None
+        self.second_team_id: str | None = None
+        self.roles: list[str] = []
+        options = [
+            discord.SelectOption(label=str(team["name"])[:100], value=str(team["id"]))
+            for team in teams
+        ]
+        self.add_item(SignupFirstTeamSelect(options))
+        self.add_item(SignupSecondTeamSelect(options))
+        self.add_item(SignupRolesSelect())
+        self.submitted = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "This application form belongs to another user.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Submit application", style=discord.ButtonStyle.primary, emoji="📨", row=3)
+    async def submit_application(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self.submitted:
+            await interaction.response.send_message("This application has already been submitted.", ephemeral=True)
+            return
+        if not self.first_team_id or not self.roles:
+            await interaction.response.send_message(
+                "Choose your first team interest and at least one role before submitting.",
+                ephemeral=True,
+            )
+            return
+        if self.second_team_id and self.second_team_id == self.first_team_id:
+            await interaction.response.send_message(
+                "Your second team interest must be different from your first choice.",
+                ephemeral=True,
+            )
+            return
+
+        self.submitted = True
+        button.disabled = True
+        for child in self.children:
+            if isinstance(child, discord.ui.Select):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content="Submitting your application…",
+            view=self,
+        )
+
+        first_team = self.teams[self.first_team_id]
+        second_team = self.teams.get(self.second_team_id) if self.second_team_id else None
+        embed = discord.Embed(
+            title="New EFL Application",
+            description=f"Application submitted by {interaction.user.mention}",
+            color=discord.Color.dark_blue(),
+            timestamp=datetime.now(timezone.utc),
+        )
+        embed.add_field(name="Driver name", value=signup_clean(self.details["driver_name"]), inline=True)
+        embed.add_field(
+            name="Desired driver numbers",
+            value=" → ".join(f"**#{number}**" for number in self.details["numbers"]),
+            inline=True,
+        )
+        embed.add_field(
+            name="Nationality",
+            value=signup_clean(self.details["nationality"]) if self.details["nationality"] else "Not provided",
+            inline=True,
+        )
+        embed.add_field(name="First team interest", value=signup_clean(str(first_team["name"])), inline=True)
+        embed.add_field(
+            name="Second team interest",
+            value=signup_clean(str(second_team["name"])) if second_team else "Not provided",
+            inline=True,
+        )
+        embed.add_field(name="Interested role(s)", value=", ".join(self.roles), inline=False)
+        embed.add_field(
+            name="Driver portrait — required for graphics",
+            value=(
+                "Please send your driver portrait by DM to **@🇫🇮 Stumblerx | RBR #88 [LD]**. "
+                "It can be your in-game character, an AI-generated image, or another person's picture "
+                "if you do not want to use your own photo."
+            ),
+            inline=False,
+        )
+        embed.set_footer(text="Euro Formula League · Application receipt")
+        channel = client.get_channel(SIGNUP_APPLICATION_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(SIGNUP_APPLICATION_CHANNEL_ID)
+            except (discord.HTTPException, discord.Forbidden):
+                log.exception("Could not access the EFL application channel")
+                await interaction.followup.send(
+                    "Your form was filled in, but I couldn't publish the receipt. Please contact an administrator.",
+                    ephemeral=True,
+                )
+                return
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, discord.Forbidden):
+            log.exception("Could not publish an EFL application receipt")
+            await interaction.followup.send(
+                "Your form was filled in, but I couldn't publish the receipt. Please contact an administrator.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            f"Your EFL application has been submitted to <#{SIGNUP_APPLICATION_CHANNEL_ID}>. "
+            "Please remember to DM your driver portrait as instructed in the receipt.",
+            ephemeral=True,
+        )
+
+
+class SignupFirstTeamSelect(discord.ui.Select):
+    def __init__(self, options: list[discord.SelectOption]):
+        super().__init__(
+            placeholder="First team interest (required)",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if isinstance(view, SignupApplicationView):
+            view.first_team_id = self.values[0]
+        await interaction.response.defer()
+
+
+class SignupSecondTeamSelect(discord.ui.Select):
+    def __init__(self, options: list[discord.SelectOption]):
+        super().__init__(
+            placeholder="Second team interest (optional)",
+            min_values=0,
+            max_values=1,
+            options=options,
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if isinstance(view, SignupApplicationView):
+            view.second_team_id = self.values[0] if self.values else None
+        await interaction.response.defer()
+
+
+class SignupRolesSelect(discord.ui.Select):
+    def __init__(self):
+        super().__init__(
+            placeholder="Choose 1 or 2 roles (required)",
+            min_values=1,
+            max_values=2,
+            options=[
+                discord.SelectOption(label="Driver", value="Driver", emoji="🏎️"),
+                discord.SelectOption(label="Reserve", value="Reserve", emoji="🛞"),
+                discord.SelectOption(label="Principal", value="Principal", emoji="🏁"),
+            ],
+            row=2,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if isinstance(view, SignupApplicationView):
+            view.roles = self.values
+        await interaction.response.defer()
+
+
+@app_commands.guild_only()
+@app_commands.allowed_contexts(guilds=True)
+@app_commands.allowed_installs(guilds=True)
+@tree.command(name="signup", description="Submit your EFL driver, reserve or principal application.")
+async def signup(interaction: discord.Interaction) -> None:
+    if interaction.guild_id != EFL_GUILD_ID:
+        await interaction.response.send_message(
+            "The EFL application form is available only in the EFL Discord server.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_modal(SignupDetailsModal())
+
+
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.allowed_installs(guilds=True, users=True)
 @tree.command(name="ping", description="Check whether the EFL bot is online.")
