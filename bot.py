@@ -1646,13 +1646,14 @@ async def on_ready() -> None:
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
     try:
+        # Register commands directly to the EFL server for immediate availability.
+        # Keep the global registrations too, for the commands intended to work elsewhere.
         synced = await tree.sync()
         log.info("Synced %s global application command(s)", len(synced))
-        # Remove stale guild-specific copies; all commands remain globally registered.
         efl_guild = discord.Object(id=EFL_GUILD_ID)
-        tree.clear_commands(guild=efl_guild)
-        cleared = await tree.sync(guild=efl_guild)
-        log.info("Cleared stale EFL guild command copies; %s guild-specific command(s) remain", len(cleared))
+        tree.copy_global_to(guild=efl_guild)
+        guild_synced = await tree.sync(guild=efl_guild)
+        log.info("Synced %s EFL guild application command(s)", len(guild_synced))
     except Exception:
         log.exception("Failed to sync application commands")
 
