@@ -147,7 +147,7 @@ async def ensure_render_wakeup_message() -> None:
         return
 
     message_text = (
-        "🏁 **Keep EFL Bot awake**\\n"
+        "🏁 **Keep EFL Bot awake**\n"
         "If the bot is sleeping, press the button below to send a wake-up request to Render."
     )
     try:
