@@ -172,7 +172,7 @@ async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
     async for member in guild.fetch_members(limit=None):
         if member.bot:
             continue
-        members.append({"id": str(member.id), "name": member.display_name, "username": member.name, "avatar": member.display_avatar.key})
+        members.append({"id": str(member.id), "name": member.display_name, "username": member.name, "avatar": member.display_avatar.url})
     return members
 
 
