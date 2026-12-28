@@ -51,7 +51,14 @@ class HealthHandler(BaseHTTPRequestHandler):
                         members = future.result(timeout=20)
                     except Exception:
                         log.exception("Could not fetch Discord guild members")
-                        members = []
+                        self.send_response(503)
+                        body = json.dumps({"error": "Could not load EFL Discord server members."}).encode("utf-8")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                     body = json.dumps({
                         "guild_id": str(guild.id),
                         "guild_name": guild.name,
@@ -165,7 +172,7 @@ async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
     async for member in guild.fetch_members(limit=None):
         if member.bot:
             continue
-        members.append({"id": str(member.id), "name": member.display_name, "username": member.name})
+        members.append({"id": str(member.id), "name": member.display_name, "username": member.name, "avatar": member.display_avatar.key})
     return members
 
 
