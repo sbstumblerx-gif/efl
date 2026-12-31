@@ -611,9 +611,15 @@ async def load_race_details(race_id: str) -> dict[str, Any] | None:
     race = races[0]
     driver_by_id = {driver["id"]: driver for driver in drivers}
     team_by_id = {team["id"]: team for team in teams}
-    pole_result = next((row for row in results if row.get("is_pole")), None)
+    pole_result = next((row for row in results if row.get("is_pole") is True), None)
     if pole_result is None:
-        pole_result = next((row for row in results if row.get("qualifying_position") == 1), None)
+        pole_result = next(
+            (
+                row for row in results
+                if str(row.get("qualifying_position") or "").strip() == "1"
+            ),
+            None,
+        )
     fastest_driver_id = race.get("fastest_lap_driver_id") or next(
         (row["driver_id"] for row in results if row.get("is_fastest_lap")), None
     )
@@ -688,9 +694,11 @@ def race_result_embed(data: dict[str, Any], page: int = 0, page_size: int = 7) -
         status_suffix = f" · {status.upper()}" if status != "finished" else ""
         driver_name = discord.utils.escape_markdown(str(driver.get("name") or "Unknown driver"))
         team_name = discord.utils.escape_markdown(str(team.get("name") or "Unknown team"))
+        grid_position = row.get("qualifying_position")
+        grid_suffix = f" · Grid P{grid_position}" if grid_position is not None else ""
         lines.append(
             f"{row.get('position') or '—'}. {identity}{driver_name} - "
-            f"{team_name}{team_suffix} | {row.get('points', 0)}p{status_suffix}"
+            f"{team_name}{team_suffix} | {row.get('points', 0)}p{grid_suffix}{status_suffix}"
         )
     embed.add_field(
         name=f"Race result · {start + 1}–{start + len(selected)} of {len(rows)}",
