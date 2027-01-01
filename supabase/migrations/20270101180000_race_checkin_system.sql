@@ -32,6 +32,8 @@ BEGIN
 END;
 $function$;
 
+DROP FUNCTION IF EXISTS public.save_driver_with_entry(uuid,text,integer,text,text,text,uuid,uuid,text);
+
 UPDATE public.drivers d
 SET free_agent_season_id = (SELECT s.id FROM public.seasons s WHERE NOT s.archived ORDER BY s.created_at DESC LIMIT 1)
 WHERE d.free_agent_season_id IS NULL
