@@ -2100,8 +2100,6 @@ async def message_replies_to_efl_bot(message: discord.Message) -> bool:
 async def on_message(message: discord.Message) -> None:
     if message.author.bot or not client.user:
         return
-    if message.guild and message.guild.id != EFL_GUILD_ID:
-        return
     is_mention = client.user in message.mentions
     is_reply = await message_replies_to_efl_bot(message)
     if not is_mention and not is_reply:
