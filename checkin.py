@@ -68,13 +68,97 @@ class CheckInView(discord.ui.View):
         self.add_item(CheckInButton(session_id, "unavailable", "Unavailable", "❌", discord.ButtonStyle.danger))
         self.add_item(CheckInButton(session_id, "reserve", "Available as reserve", "☑️", discord.ButtonStyle.primary))
         self.add_item(CheckInButton(session_id, "unsure", "Unsure", "❓", discord.ButtonStyle.secondary))
+        self.add_item(ChooseAgentTeamButton(session_id), row=1)
+
+
+class AgentTeamSelect(discord.ui.Select):
+    def __init__(self, session_id: str, parent_message: discord.Message, parent_view: CheckInView, teams: list[dict[str, Any]]):
+        options = [
+            discord.SelectOption(
+                label=str(team.get("name", "Team"))[:100],
+                value=str(team["id"]),
+                emoji=(team.get("emoji") if team.get("emoji") and len(team["emoji"]) <= 32 and not team["emoji"].startswith("<:") else None),
+            )
+            for team in teams[:25]
+        ]
+        super().__init__(placeholder="Choose the team you want to race for", min_values=1, max_values=1, options=options)
+        self.session_id = session_id
+        self.parent_message = parent_message
+        self.parent_view = parent_view
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                result = await rpc(session, "efl_checkin_assign_agent", {
+                    "p_session_id": self.session_id,
+                    "p_discord_id": str(interaction.user.id),
+                    "p_requested_team_id": self.values[0],
+                })
+                snapshot = await rpc(session, "efl_checkin_snapshot", {"p_session_id": self.session_id})
+            title = self.parent_message.embeds[0].title if self.parent_message.embeds else "EFL Race Check-In"
+            await self.parent_message.edit(embed=render_embed(snapshot, title), view=self.parent_view)
+            if not result.get("assigned"):
+                message = "No team has an available seat right now. You remain on the Reserve Drivers list and can try again later."
+            elif result.get("was_redirected"):
+                message = f"That team was full, so you were assigned to **{result['team_name']}** instead. You can change teams later."
+            else:
+                message = f"You are now a **Replacement driver** for **{result['team_name']}**. You can change teams later."
+            await interaction.followup.send(message, ephemeral=True)
+        except Exception as exc:
+            log.warning("Free-agent team assignment failed for Discord user %s: %s", interaction.user.id, exc)
+            await interaction.followup.send(str(exc)[:900], ephemeral=True)
+
+
+class AgentTeamSelectView(discord.ui.View):
+    def __init__(self, session_id: str, parent_message: discord.Message, parent_view: CheckInView, teams: list[dict[str, Any]]):
+        super().__init__(timeout=180)
+        self.add_item(AgentTeamSelect(session_id, parent_message, parent_view, teams))
+
+
+class ChooseAgentTeamButton(discord.ui.Button):
+    def __init__(self, session_id: str):
+        super().__init__(
+            label="Free Agent: Choose Team",
+            emoji="🏎️",
+            style=discord.ButtonStyle.primary,
+            custom_id=f"eflcheckin:{session_id}:assign",
+            row=1,
+        )
+        self.session_id = session_id
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild_id != 1578832432428228771:
+            await interaction.response.send_message("Check-in is available only in the EFL Discord server.", ephemeral=True)
+            return
+        if interaction.message is None:
+            await interaction.response.send_message("Could not locate the check-in message.", ephemeral=True)
+            return
+        try:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                snapshot = await rpc(session, "efl_checkin_snapshot", {"p_session_id": self.session_id})
+            teams = snapshot.get("teams") or []
+            if not teams:
+                await interaction.response.send_message("There are no teams available for this race.", ephemeral=True)
+                return
+            await interaction.response.send_message(
+                "Choose a team. If it is full, the system will try another team with a free seat. You can change your assignment later.",
+                view=AgentTeamSelectView(self.session_id, interaction.message, self.view, teams),
+                ephemeral=True,
+            )
+        except Exception as exc:
+            log.warning("Could not open free-agent team selector: %s", exc)
+            await interaction.response.send_message(str(exc)[:900], ephemeral=True)
 
 
 def _driver_line(driver: dict[str, Any]) -> str:
     number = driver.get("number")
     prefix = f"**#{number}** " if number is not None else ""
     ping = f" <@{driver['discord_id']}>" if driver.get("discord_id") else ""
-    return f"{prefix}{driver.get('name', 'Unknown')}{ping}"
+    replacement = " · **Replacement driver**" if driver.get("replacement") else ""
+    return f"{prefix}{driver.get('name', 'Unknown')}{ping}{replacement}"
 
 
 def render_embed(data: dict[str, Any], title: str) -> discord.Embed:
