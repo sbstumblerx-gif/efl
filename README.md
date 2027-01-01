@@ -18,8 +18,12 @@ Set these in Render Environment. Never commit secrets to GitHub.
 | `DISCORD_TOKEN` | Discord bot token (secret) |
 | `SUPABASE_URL` | EFL Supabase project URL |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key used for public, RLS-protected reads |
+| `GEMINI_API_KEY` | Google Gemini API key used by the Discord assistant (keep secret) |
+| `GEMINI_MODEL` | Optional Gemini model override; defaults to `gemini-2.5-flash` |
 
 The bot only reads public league data through the Supabase publishable key. It does not need the Supabase service-role key.
+
+The Gemini assistant answers when a user mentions the bot or replies to one of its messages. It uses the public Supabase snapshot and EFL Discord role memberships for current league context. Enable the **Message Content Intent** in the Discord Developer Portal (Bot → Privileged Gateway Intents) for mention/reply detection.
 
 ## Run locally
 
