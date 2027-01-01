@@ -148,3 +148,23 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.efl_checkin_assign_agent(text,uuid,text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.efl_checkin_assign_agent(text,uuid,text,uuid) TO anon,authenticated;
+
+CREATE OR REPLACE FUNCTION public.efl_checkin_set_vote(p_token text,p_session_id uuid,p_discord_id text,p_choice text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,market_private AS $function$
+DECLARE v_driver_id uuid; v_race_id uuid; v_season_id uuid;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM market_private.discord_bot_config c WHERE c.singleton AND c.token=p_token) THEN RAISE EXCEPTION 'Invalid bot token'; END IF;
+ IF p_choice NOT IN ('available','unavailable','reserve','unsure') THEN RAISE EXCEPTION 'Invalid check-in choice'; END IF;
+ SELECT r.id,r.season_id INTO v_race_id,v_season_id FROM public.race_checkin_sessions s JOIN public.races r ON r.id=s.race_id WHERE s.id=p_session_id AND r.starts_at>now();
+ IF v_race_id IS NULL THEN RAISE EXCEPTION 'Check-in is not available'; END IF;
+ SELECT d.id INTO v_driver_id FROM public.drivers d WHERE d.discord_id=p_discord_id AND d.active
+  AND (EXISTS(SELECT 1 FROM public.season_entries e WHERE e.driver_id=d.id AND e.season_id=v_season_id) OR d.free_agent_season_id=v_season_id) LIMIT 1;
+ IF v_driver_id IS NULL THEN RAISE EXCEPTION 'No active driver profile is linked to your Discord account for this season'; END IF;
+ IF p_choice='reserve' AND EXISTS(SELECT 1 FROM public.season_entries e WHERE e.driver_id=v_driver_id AND e.season_id=v_season_id) THEN RAISE EXCEPTION 'Regular team drivers cannot check in as reserve'; END IF;
+ INSERT INTO public.race_checkins(session_id,driver_id,choice) VALUES(p_session_id,v_driver_id,p_choice)
+ ON CONFLICT(session_id,driver_id) DO UPDATE SET choice=excluded.choice,updated_at=now();
+ IF p_choice NOT IN ('available','reserve') THEN
+  DELETE FROM public.race_checkin_agent_assignments WHERE session_id=p_session_id AND driver_id=v_driver_id;
+ END IF;
+ RETURN true;
+END;$function$;
