@@ -19,7 +19,7 @@ Set these in Render Environment. Never commit secrets to GitHub.
 | `SUPABASE_URL` | EFL Supabase project URL |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key used for public, RLS-protected reads |
 | `GEMINI_API_KEY` | Google Gemini API key used by the Discord assistant (keep secret) |
-| `GEMINI_MODEL` | Optional Gemini model override; defaults to `gemini-2.5-flash` |
+| `GEMINI_MODEL` | Optional Gemini model override; defaults to `gemini-3.5-flash-lite` |
 
 The bot only reads public league data through the Supabase publishable key. It does not need the Supabase service-role key.
 
