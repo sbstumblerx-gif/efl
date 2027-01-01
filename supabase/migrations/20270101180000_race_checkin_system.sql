@@ -202,6 +202,17 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.efl_checkin_release_reminder(p_token text,p_session_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,market_private
+AS $function$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM market_private.discord_bot_config c WHERE c.singleton AND c.token=p_token) THEN RAISE EXCEPTION 'Invalid bot token'; END IF;
+ UPDATE public.race_checkin_sessions SET last_reminder_stage=last_reminder_stage-1,reminder_claimed_at=NULL WHERE id=p_session_id;
+ RETURN FOUND;
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.efl_checkin_set_message(p_token text,p_session_id uuid,p_message_id text)
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,market_private
@@ -220,3 +231,4 @@ GRANT EXECUTE ON FUNCTION public.efl_checkin_snapshot(text,uuid) TO anon,authent
 GRANT EXECUTE ON FUNCTION public.efl_checkin_claim_reminders(text) TO anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.efl_checkin_complete_reminder(text,uuid,text) TO anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.efl_checkin_set_message(text,uuid,text) TO anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.efl_checkin_release_reminder(text,uuid) TO anon,authenticated;
