@@ -238,7 +238,7 @@ async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
 
 
 
-async def apply_discord_member_roles(member: discord.Member) -> None:
+async def apply_discord_member_roles(member: discord.Member, added_role_ids: list[str] | None = None) -> None:
     if member.guild.id != EFL_GUILD_ID or not EFL_NOTIFICATION_TOKEN:
         return
     role_ids = [str(role.id) for role in member.roles]
@@ -251,6 +251,7 @@ async def apply_discord_member_roles(member: discord.Member) -> None:
                 "p_display_name": member.display_name,
                 "p_avatar_url": member.display_avatar.url,
                 "p_role_ids": role_ids,
+                "p_added_role_ids": added_role_ids or [],
             })
             if result in ("conflict_driver_and_reserve", "conflict_free_agent_and_driver", "conflict_multiple_teams"):
                 log.warning("Skipped ambiguous Discord role state for member %s: %s", member.id, result)
@@ -1861,7 +1862,8 @@ async def on_member_update(before: discord.Member, after: discord.Member) -> Non
         return
     if before.roles == after.roles or after.id in _role_sync_in_progress:
         return
-    await apply_discord_member_roles(after)
+    added_role_ids = [str(role.id) for role in after.roles if role not in before.roles]
+    await apply_discord_member_roles(after, added_role_ids)
 
 
 @client.event
