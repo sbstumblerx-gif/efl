@@ -1862,7 +1862,8 @@ async def on_member_update(before: discord.Member, after: discord.Member) -> Non
 async def on_member_join(member: discord.Member) -> None:
     if member.guild.id != EFL_GUILD_ID:
         return
-    await apply_discord_member_roles(member)
+    # Reconcile from the website/database on rejoin; do not interpret a returning
+    # member's temporarily missing roles as a request to change their EFL status.
     if EFL_NOTIFICATION_TOKEN:
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout) as session:
