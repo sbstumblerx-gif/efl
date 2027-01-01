@@ -173,10 +173,14 @@ async def dispatch_reminders(client: discord.Client, http: aiohttp.ClientSession
             f"Please check-in within <t:{timestamp}:R> (weekend start: <t:{timestamp}:F>). "
             "Will you be available for racing or not?"
         )
-        message = await channel.send(content, allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
-        await rpc(http, "efl_checkin_complete_reminder", {
-            "p_session_id": row["session_id"], "p_message_id": str(message.id),
-        })
+        try:
+            message = await channel.send(content, allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
+            await rpc(http, "efl_checkin_complete_reminder", {
+                "p_session_id": row["session_id"], "p_message_id": str(message.id),
+            })
+        except Exception:
+            log.exception("Could not send check-in reminder for race %s", row["race_id"])
+            await rpc(http, "efl_checkin_release_reminder", {"p_session_id": row["session_id"]})
 
 
 @checkin_scheduler.before_loop
