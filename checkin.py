@@ -80,7 +80,7 @@ def _driver_line(driver: dict[str, Any]) -> str:
 def render_embed(data: dict[str, Any], title: str) -> discord.Embed:
     is_test = "TEST" in title.upper()
     description = (
-        "🧪 **TEST CHECK-IN — NOT A REAL RACE**\\n"
+        "🧪 **TEST CHECK-IN — NOT A REAL RACE**\n"
         "This is only a practice run. Your vote is non-binding and has no effect on your seat, team, availability, or participation. Try any option freely."
         if is_test else None
     )
@@ -184,10 +184,13 @@ async def dispatch_reminders(client: discord.Client, http: aiohttp.ClientSession
             continue
         ping_list = " ".join(f"<@{discord_id}>" for discord_id in ids)
         timestamp = as_int(row["starts_at"])
+        is_test = "TEST" in row.get("race_name", "").upper()
         content = (
-            f"**Check-In Reminder:** {ping_list}\n"
-            f"Please check-in within <t:{timestamp}:R> (weekend start: <t:{timestamp}:F>). "
-            "Will you be available for racing or not?"
+            (f"🧪 **TEST CHECK-IN REMINDER — NOT A REAL RACE:** {ping_list}\n"
+             "This is only a practice run. Your vote is non-binding and has no effect on your seat, team, availability, or participation. Try any option freely.\n"
+             if is_test else f"**Check-In Reminder:** {ping_list}\n")
+            + f"Please check-in within <t:{timestamp}:R> (weekend start: <t:{timestamp}:F>). "
+            + "Will you be available for racing or not?"
         )
         try:
             message = await channel.send(content, allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
