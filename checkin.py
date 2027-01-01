@@ -78,7 +78,13 @@ def _driver_line(driver: dict[str, Any]) -> str:
 
 
 def render_embed(data: dict[str, Any], title: str) -> discord.Embed:
-    embed = discord.Embed(title=title, color=discord.Color.from_rgb(102, 55, 142))
+    is_test = "TEST" in title.upper()
+    description = (
+        "🧪 **TEST CHECK-IN — NOT A REAL RACE**\\n"
+        "This is only a practice run. Your vote is non-binding and has no effect on your seat, team, availability, or participation. Try any option freely."
+        if is_test else None
+    )
+    embed = discord.Embed(title=title, description=description, color=discord.Color.orange() if is_test else discord.Color.from_rgb(102, 55, 142))
     for team in data.get("teams", []):
         drivers = team.get("drivers") or []
         lines = [_driver_line(driver) for driver in drivers] or ["*no one yet*"]
@@ -135,10 +141,14 @@ async def checkin_scheduler() -> None:
         try:
             created = await rpc(http, "efl_checkin_create_due", {"p_channel_id": str(CHECKIN_CHANNEL_ID)})
             for row in created or []:
-                channel = await fetch_channel(client, CHECKIN_CHANNEL_ID)
+                channel = await fetch_channel(client, int(row.get("channel_id") or CHECKIN_CHANNEL_ID))
                 if channel is None:
                     continue
-                title = f"🏁 Round {row['round_number']}: {row['race_name']} {row.get('flag_emoji') or '🏁'} · <t:{as_int(row['starts_at'])}:F>"
+                title = (
+                    f"🧪 TEST CHECK-IN · {row['race_name']} · <t:{as_int(row['starts_at'])}:F>"
+                    if "TEST" in row["race_name"].upper()
+                    else f"🏁 Round {row['round_number']}: {row['race_name']} {row.get('flag_emoji') or '🏁'} · <t:{as_int(row['starts_at'])}:F>"
+                )
                 session_id = row["session_id"]
                 snapshot = await rpc(http, "efl_checkin_snapshot", {"p_session_id": session_id})
                 view = CheckInView(session_id)
