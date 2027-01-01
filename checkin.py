@@ -68,7 +68,7 @@ class CheckInView(discord.ui.View):
         self.add_item(CheckInButton(session_id, "unavailable", "Unavailable", "❌", discord.ButtonStyle.danger))
         self.add_item(CheckInButton(session_id, "reserve", "Available as reserve", "☑️", discord.ButtonStyle.primary))
         self.add_item(CheckInButton(session_id, "unsure", "Unsure", "❓", discord.ButtonStyle.secondary))
-        self.add_item(ChooseAgentTeamButton(session_id), row=1)
+        self.add_item(ChooseAgentTeamButton(session_id))
 
 
 class AgentTeamSelect(discord.ui.Select):
