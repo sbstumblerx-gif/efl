@@ -152,16 +152,16 @@ BEGIN
  RETURN QUERY
  WITH due AS (
   SELECT s.id AS sid,r.id AS rid,r.name AS rname,r.starts_at,s.channel_id,s.last_reminder_message_id,
-   CASE WHEN v_now>=r.starts_at-interval '7 days' THEN 0
-    WHEN v_now>=r.starts_at-interval '6 days' THEN 1
-    WHEN v_now>=r.starts_at-interval '5 days' THEN 2
-    WHEN v_now>=r.starts_at-interval '4 days' THEN 3
-    WHEN v_now>=r.starts_at-interval '3 days' THEN 4
-    WHEN v_now>=r.starts_at-interval '2 days' THEN 5
-    WHEN v_now>=r.starts_at-interval '1 day' THEN 6
-    WHEN v_now>=r.starts_at-interval '6 hours' THEN 7
+   CASE WHEN v_now>=r.starts_at-interval '15 minutes' THEN 9
     WHEN v_now>=r.starts_at-interval '1 hour' THEN 8
-    WHEN v_now>=r.starts_at-interval '15 minutes' THEN 9 END AS st
+    WHEN v_now>=r.starts_at-interval '6 hours' THEN 7
+    WHEN v_now>=r.starts_at-interval '1 day' THEN 6
+    WHEN v_now>=r.starts_at-interval '2 days' THEN 5
+    WHEN v_now>=r.starts_at-interval '3 days' THEN 4
+    WHEN v_now>=r.starts_at-interval '4 days' THEN 3
+    WHEN v_now>=r.starts_at-interval '5 days' THEN 2
+    WHEN v_now>=r.starts_at-interval '6 days' THEN 1
+    WHEN v_now>=r.starts_at-interval '7 days' THEN 0 END AS st
   FROM public.race_checkin_sessions s JOIN public.races r ON r.id=s.race_id
   WHERE r.starts_at>v_now AND (s.reminder_claimed_at IS NULL OR s.reminder_claimed_at<v_now-interval '2 minutes')
  ), claimed AS (
