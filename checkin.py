@@ -227,6 +227,17 @@ async def checkin_scheduler() -> None:
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as http:
         try:
+            # One-time cleanup of the first test message, which was posted to the default channel.
+            try:
+                wrong_channel = await fetch_channel(client, 1579282239391404183)
+                if wrong_channel is not None:
+                    wrong_message = await wrong_channel.fetch_message(1588514664575144100)
+                    await wrong_message.delete()
+                    log.info("Removed misrouted test check-in message")
+            except discord.NotFound:
+                pass
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception("Could not remove misrouted test check-in message")
             created = await rpc(http, "efl_checkin_create_due", {"p_channel_id": str(CHECKIN_CHANNEL_ID)})
             for row in created or []:
                 channel = await fetch_channel(client, int(row.get("channel_id") or CHECKIN_CHANNEL_ID))
