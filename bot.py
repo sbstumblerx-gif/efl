@@ -1937,11 +1937,14 @@ async def load_gemini_public_context() -> str:
             races = rows_or_empty(races_result, "races")
             race_ids = [str(row["id"]) for row in races if row.get("id")]
             if race_ids:
-                results_result = await supabase_get_all(session, "race_results", {
-                    "select": "*", "race_id": f"in.({','.join(race_ids)})",
-                    "order": "race_id.asc,position.asc",
-                }, page_size=500, max_rows=2000)
-                results = rows_or_empty(results_result, "race_results")
+                try:
+                    results_result = await supabase_get_all(session, "race_results", {
+                        "select": "*", "race_id": f"in.({','.join(race_ids)})",
+                        "order": "race_id.asc,position.asc",
+                    }, page_size=500, max_rows=2000)
+                    results = rows_or_empty(results_result, "race_results")
+                except Exception as exc:
+                    log.warning("Gemini context could not read public table race_results: %s", exc)
 
     # Resolve principals from the EFL Discord roles. The team role plus the
     # Principals role identifies the public-facing team-principal assignment.
@@ -2015,7 +2018,6 @@ async def load_gemini_public_context() -> str:
             if str(driver.get("id")) not in assigned_driver_ids
             and (
                 str(driver.get("free_agent_season_id") or "") == str(active_season.get("id"))
-                or driver.get("active") is True
             )
         ]
 
