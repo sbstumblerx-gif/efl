@@ -125,7 +125,11 @@ async def refresh_open_sessions(client: discord.Client, http: aiohttp.ClientSess
                 continue
             message = await channel.fetch_message(int(row["message_id"]))
             snapshot = await rpc(http, "efl_checkin_snapshot", {"p_session_id": row["session_id"]})
-            title = f"🏁 Round {row['round_number']}: {row['race_name']} {row.get('flag_emoji') or '🏁'} · <t:{as_int(row['starts_at'])}:F>"
+            title = (
+                f"🧪 TEST CHECK-IN · {row['race_name']} · <t:{as_int(row['starts_at'])}:F>"
+                if "TEST" in row["race_name"].upper()
+                else f"🏁 Round {row['round_number']}: {row['race_name']} {row.get('flag_emoji') or '🏁'} · <t:{as_int(row['starts_at'])}:F>"
+            )
             await message.edit(embed=render_embed(snapshot, title), view=view)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             log.exception("Could not restore check-in message for race %s", row["race_id"])
