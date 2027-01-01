@@ -31,6 +31,13 @@ EFL_GUILD_ID = 1578832432428228771
 EFL_ANNOUNCEMENT_CHANNEL_ID = 1579202925522059294
 EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
 EFL_WAKE_URL = "https://efl-discord-bot-4sir.onrender.com/wake"
+EFL_ROLE_IDS = {
+    "reserve": 1578854238581293186,
+    "driver": 1578854181500878889,
+    "free_agent": 1578854311448809633,
+    "principal": 1578854082062454834,
+}
+_role_sync_in_progress: set[int] = set()
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -222,6 +229,113 @@ async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
             continue
         members.append({"id": str(member.id), "name": member.display_name, "username": member.name, "avatar": member.display_avatar.url})
     return members
+
+
+
+async def apply_discord_member_roles(member: discord.Member) -> None:
+    if member.guild.id != EFL_GUILD_ID or not EFL_NOTIFICATION_TOKEN:
+        return
+    role_ids = [str(role.id) for role in member.roles]
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        try:
+            result = await supabase_rpc(session, "apply_efl_discord_roles", {
+                "p_token": EFL_NOTIFICATION_TOKEN,
+                "p_discord_id": str(member.id),
+                "p_display_name": member.display_name,
+                "p_avatar_url": member.display_avatar.url,
+                "p_role_ids": role_ids,
+            })
+            if result in ("conflict_driver_and_reserve", "conflict_free_agent_and_driver", "conflict_multiple_teams"):
+                log.warning("Skipped ambiguous Discord role state for member %s: %s", member.id, result)
+            else:
+                log.info("Applied Discord role state for member %s: %s", member.id, result)
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not sync Discord role changes for member %s", member.id)
+
+
+@tasks.loop(seconds=20)
+async def dispatch_role_sync() -> None:
+    if not EFL_NOTIFICATION_TOKEN or not client.is_ready():
+        return
+    timeout = aiohttp.ClientTimeout(total=25)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        try:
+            rows = await supabase_rpc(session, "claim_efl_role_sync", {"p_token": EFL_NOTIFICATION_TOKEN})
+            teams = await supabase_get(session, "teams", {
+                "select": "discord_role_id",
+                "discord_role_id": "not.is.null",
+            })
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not claim EFL role-sync events")
+            return
+
+        guild = client.get_guild(EFL_GUILD_ID)
+        if guild is None:
+            log.error("EFL Discord guild is unavailable for role synchronization")
+            return
+        managed_ids = set(EFL_ROLE_IDS.values())
+        managed_ids.update(
+            int(team["discord_role_id"])
+            for team in teams
+            if team.get("discord_role_id") and str(team["discord_role_id"]).isdigit()
+        )
+
+        for row in rows or []:
+            sync_id = row["id"]
+            discord_id = str(row["discord_id"])
+            member = guild.get_member(int(discord_id))
+            if member is None:
+                try:
+                    member = await guild.fetch_member(int(discord_id))
+                except discord.NotFound:
+                    # The member is not currently in the server. on_member_join queues
+                    # another reconciliation when they return.
+                    await supabase_rpc(session, "complete_efl_role_sync", {
+                        "p_token": EFL_NOTIFICATION_TOKEN, "p_ids": [sync_id], "p_error": None,
+                    })
+                    continue
+                except (discord.HTTPException, discord.Forbidden) as exc:
+                    await supabase_rpc(session, "complete_efl_role_sync", {
+                        "p_token": EFL_NOTIFICATION_TOKEN, "p_ids": [sync_id], "p_error": str(exc),
+                    })
+                    continue
+
+            desired_ids = {int(value) for value in (row.get("desired_role_ids") or []) if str(value).isdigit()}
+            current_ids = {role.id for role in member.roles if role.id in managed_ids}
+            add_ids = desired_ids - current_ids
+            remove_ids = current_ids - desired_ids
+            _role_sync_in_progress.add(member.id)
+            try:
+                to_add = [guild.get_role(role_id) for role_id in add_ids]
+                to_remove = [guild.get_role(role_id) for role_id in remove_ids]
+                missing = [role_id for role_id, role in zip(add_ids, to_add) if role is None]
+                missing += [role_id for role_id, role in zip(remove_ids, to_remove) if role is None]
+                if missing:
+                    raise RuntimeError(f"Configured EFL Discord role(s) not found: {missing}")
+                if to_add:
+                    await member.add_roles(*to_add, reason="Synchronize EFL website roles")
+                if to_remove:
+                    await member.remove_roles(*to_remove, reason="Synchronize EFL website roles")
+                await supabase_rpc(session, "complete_efl_role_sync", {
+                    "p_token": EFL_NOTIFICATION_TOKEN, "p_ids": [sync_id], "p_error": None,
+                })
+                log.info("Synchronized EFL roles for Discord member %s", discord_id)
+            except Exception as exc:
+                log.exception("Could not synchronize EFL roles for Discord member %s", discord_id)
+                try:
+                    await supabase_rpc(session, "complete_efl_role_sync", {
+                        "p_token": EFL_NOTIFICATION_TOKEN, "p_ids": [sync_id], "p_error": str(exc),
+                    })
+                except Exception:
+                    log.exception("Could not release EFL role-sync event %s", sync_id)
+            finally:
+                asyncio.get_running_loop().call_later(5, _role_sync_in_progress.discard, member.id)
+
+
+@dispatch_role_sync.before_loop
+async def before_role_sync() -> None:
+    await client.wait_until_ready()
 
 
 @tasks.loop(seconds=20)
@@ -1723,6 +1837,8 @@ async def on_ready() -> None:
     await ensure_render_wakeup_message()
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
+    if not dispatch_role_sync.is_running():
+        dispatch_role_sync.start()
     start_checkin_scheduler(client)
     try:
         # Keep one global command definition per command. Remove legacy guild-scoped
@@ -1735,6 +1851,33 @@ async def on_ready() -> None:
         log.info("Synced %s global application command(s)", len(synced))
     except Exception:
         log.exception("Failed to sync application commands")
+
+
+
+@client.event
+async def on_member_update(before: discord.Member, after: discord.Member) -> None:
+    if after.guild.id != EFL_GUILD_ID:
+        return
+    if before.roles == after.roles or after.id in _role_sync_in_progress:
+        return
+    await apply_discord_member_roles(after)
+
+
+@client.event
+async def on_member_join(member: discord.Member) -> None:
+    if member.guild.id != EFL_GUILD_ID:
+        return
+    await apply_discord_member_roles(member)
+    if EFL_NOTIFICATION_TOKEN:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            try:
+                await supabase_rpc(session, "request_efl_role_sync", {
+                    "p_token": EFL_NOTIFICATION_TOKEN,
+                    "p_discord_id": str(member.id),
+                })
+            except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+                log.exception("Could not queue role reconciliation for returning member %s", member.id)
 
 
 @client.event
