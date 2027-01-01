@@ -121,5 +121,5 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.claim_efl_discord_notifications(text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.claim_efl_discord_notifications(text) TO service_role;
+REVOKE ALL ON FUNCTION public.claim_efl_discord_notifications(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.claim_efl_discord_notifications(text) TO anon, authenticated, service_role;
