@@ -11,6 +11,7 @@ import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import tasks
+from checkin import start_checkin_scheduler
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1692,6 +1693,7 @@ async def on_ready() -> None:
     await ensure_render_wakeup_message()
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
+    start_checkin_scheduler(client)
     try:
         # Keep one global command definition per command. Remove legacy guild-scoped
         # duplicates left by previous deployments, then sync only the global commands.
