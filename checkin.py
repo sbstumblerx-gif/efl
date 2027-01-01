@@ -52,10 +52,16 @@ class CheckInButton(discord.ui.Button):
                     "p_choice": self.choice,
                 })
                 snapshot = await rpc(session, "efl_checkin_snapshot", {"p_session_id": self.session_id})
+                is_free_agent = await rpc(session, "efl_checkin_is_free_agent", {"p_session_id": self.session_id, "p_discord_id": str(interaction.user.id)})
             message = interaction.message
             if message:
                 await message.edit(embed=render_embed(snapshot, message.embeds[0].title if message.embeds else "EFL Race Check-In"), view=self.view)
-            await interaction.followup.send("Your check-in has been updated.", ephemeral=True)
+            if is_free_agent and message:
+                private_view = discord.ui.View(timeout=180)
+                private_view.add_item(ChooseAgentTeamButton(self.session_id, message))
+                await interaction.followup.send("Your check-in has been updated. As a Free Agent, you can optionally choose a team for this race below.", view=private_view, ephemeral=True)
+            else:
+                await interaction.followup.send("Your check-in has been updated.", ephemeral=True)
         except Exception as exc:
             log.warning("Check-in vote failed for Discord user %s: %s", interaction.user.id, exc)
             await interaction.followup.send(str(exc)[:900], ephemeral=True)
@@ -68,7 +74,6 @@ class CheckInView(discord.ui.View):
         self.add_item(CheckInButton(session_id, "unavailable", "Unavailable", "❌", discord.ButtonStyle.danger))
         self.add_item(CheckInButton(session_id, "reserve", "Available as reserve", "☑️", discord.ButtonStyle.primary))
         self.add_item(CheckInButton(session_id, "unsure", "Unsure", "❓", discord.ButtonStyle.secondary))
-        self.add_item(ChooseAgentTeamButton(session_id))
 
 
 class AgentTeamSelect(discord.ui.Select):
@@ -118,7 +123,7 @@ class AgentTeamSelectView(discord.ui.View):
 
 
 class ChooseAgentTeamButton(discord.ui.Button):
-    def __init__(self, session_id: str):
+    def __init__(self, session_id: str, parent_message: discord.Message):
         super().__init__(
             label="Free Agent: Choose Team",
             emoji="🏎️",
@@ -127,13 +132,11 @@ class ChooseAgentTeamButton(discord.ui.Button):
             row=1,
         )
         self.session_id = session_id
+        self.parent_message = parent_message
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.guild_id != 1578832432428228771:
             await interaction.response.send_message("Check-in is available only in the EFL Discord server.", ephemeral=True)
-            return
-        if interaction.message is None:
-            await interaction.response.send_message("Could not locate the check-in message.", ephemeral=True)
             return
         try:
             timeout = aiohttp.ClientTimeout(total=15)
@@ -145,7 +148,7 @@ class ChooseAgentTeamButton(discord.ui.Button):
                 return
             await interaction.response.send_message(
                 "Choose a team. If it is full, the system will try another team with a free seat. You can change your assignment later.",
-                view=AgentTeamSelectView(self.session_id, interaction.message, self.view, teams),
+                view=AgentTeamSelectView(self.session_id, self.parent_message, None, teams),
                 ephemeral=True,
             )
         except Exception as exc:
