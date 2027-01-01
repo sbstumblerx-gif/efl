@@ -97,8 +97,8 @@ BEGIN
  ), inserted AS (
   INSERT INTO public.race_checkin_sessions(race_id,channel_id,opens_at)
   SELECT d.id,p_channel_id,d.starts_at-interval '7 days' FROM due d
-  ON CONFLICT(race_id) DO NOTHING
-  RETURNING id,race_id
+  ON CONFLICT ON CONSTRAINT race_checkin_sessions_race_id_key DO NOTHING
+  RETURNING race_checkin_sessions.id,race_checkin_sessions.race_id
  )
  SELECT i.id,d.id,d.name,d.track,d.round_number,d.starts_at,d.flag_emoji
  FROM inserted i JOIN due d ON d.id=i.race_id
