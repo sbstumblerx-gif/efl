@@ -262,10 +262,6 @@ async def dispatch_role_sync() -> None:
     async with aiohttp.ClientSession(timeout=timeout) as session:
         try:
             rows = await supabase_rpc(session, "claim_efl_role_sync", {"p_token": EFL_NOTIFICATION_TOKEN})
-            teams = await supabase_get(session, "teams", {
-                "select": "discord_role_id",
-                "discord_role_id": "not.is.null",
-            })
         except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
             log.exception("Could not claim EFL role-sync events")
             return
@@ -274,14 +270,13 @@ async def dispatch_role_sync() -> None:
         if guild is None:
             log.error("EFL Discord guild is unavailable for role synchronization")
             return
-        managed_ids = set(EFL_ROLE_IDS.values())
-        managed_ids.update(
-            int(team["discord_role_id"])
-            for team in teams
-            if team.get("discord_role_id") and str(team["discord_role_id"]).isdigit()
-        )
-
         for row in rows or []:
+            managed_ids = set(EFL_ROLE_IDS.values())
+            managed_ids.update(
+                int(role_id)
+                for role_id in (row.get("managed_role_ids") or [])
+                if str(role_id).isdigit()
+            )
             sync_id = row["id"]
             discord_id = str(row["discord_id"])
             member = guild.get_member(int(discord_id))
