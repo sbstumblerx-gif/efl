@@ -82,6 +82,7 @@ CREATE OR REPLACE FUNCTION public.efl_checkin_create_due(p_token text,p_channel_
 RETURNS TABLE(session_id uuid,race_id uuid,race_name text,track text,round_number integer,starts_at timestamptz,flag_emoji text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,market_private
 AS $function$
+#variable_conflict use_column
 DECLARE v_now timestamptz := now();
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM market_private.discord_bot_config c WHERE c.singleton AND c.token=p_token) THEN RAISE EXCEPTION 'Invalid bot token'; END IF;
