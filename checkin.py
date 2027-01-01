@@ -106,6 +106,8 @@ async def fetch_channel(client: discord.Client, channel_id: int) -> discord.abc.
 async def refresh_open_sessions(client: discord.Client, http: aiohttp.ClientSession) -> None:
     rows = await rpc(http, "efl_checkin_open_sessions", {})
     for row in rows or []:
+        if not row.get("message_id"):
+            continue
         view = CheckInView(row["session_id"])
         client.add_view(view)
         try:
