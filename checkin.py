@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -9,11 +10,13 @@ from discord.ext import tasks
 
 log = logging.getLogger("efl-checkin")
 CHECKIN_CHANNEL_ID = 1579282239391404183
+SUPABASE_URL = os.getenv('SUPABASE_URL', 'https://pxkbpbwyisdcxffmyzjr.supabase.co').rstrip('/')
+SUPABASE_PUBLISHABLE_KEY = os.getenv('SUPABASE_PUBLISHABLE_KEY')
+EFL_NOTIFICATION_TOKEN = os.getenv('EFL_NOTIFICATION_TOKEN')
+_client: discord.Client | None = None
 
 
 async def rpc(session: aiohttp.ClientSession, name: str, payload: dict[str, Any]) -> Any:
-    from bot import SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY
-    from bot import EFL_NOTIFICATION_TOKEN
     if not SUPABASE_PUBLISHABLE_KEY or not EFL_NOTIFICATION_TOKEN:
         raise RuntimeError("Check-in Supabase credentials are not configured")
     headers = {"apikey": SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json"}
@@ -124,8 +127,8 @@ async def refresh_open_sessions(client: discord.Client, http: aiohttp.ClientSess
 
 @tasks.loop(seconds=20)
 async def checkin_scheduler() -> None:
-    from bot import client, EFL_NOTIFICATION_TOKEN
-    if not client.is_ready() or not EFL_NOTIFICATION_TOKEN:
+    client = _client
+    if client is None or not client.is_ready() or not EFL_NOTIFICATION_TOKEN:
         return
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as http:
@@ -185,7 +188,9 @@ async def dispatch_reminders(client: discord.Client, http: aiohttp.ClientSession
 
 @checkin_scheduler.before_loop
 async def before_checkin_scheduler() -> None:
-    from bot import client
+    client = _client
+    if client is None:
+        return
     await client.wait_until_ready()
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as http:
@@ -196,5 +201,7 @@ async def before_checkin_scheduler() -> None:
 
 
 def start_checkin_scheduler(client: discord.Client) -> None:
+    global _client
+    _client = client
     if not checkin_scheduler.is_running():
         checkin_scheduler.start()
