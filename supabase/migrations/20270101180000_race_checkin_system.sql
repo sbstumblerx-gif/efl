@@ -32,6 +32,12 @@ BEGIN
 END;
 $function$;
 
+UPDATE public.drivers d
+SET free_agent_season_id = (SELECT s.id FROM public.seasons s WHERE NOT s.archived ORDER BY s.created_at DESC LIMIT 1)
+WHERE d.free_agent_season_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM public.season_entries e WHERE e.driver_id=d.id)
+  AND EXISTS (SELECT 1 FROM public.seasons s WHERE NOT s.archived);
+
 CREATE TABLE IF NOT EXISTS public.race_checkin_sessions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   race_id uuid NOT NULL UNIQUE REFERENCES public.races(id) ON DELETE CASCADE,
@@ -65,7 +71,7 @@ BEGIN
  RETURN QUERY
  SELECT s.id,r.id,r.name,r.track,r.round_number,r.starts_at,r.flag_emoji,s.channel_id,s.message_id
  FROM public.race_checkin_sessions s JOIN public.races r ON r.id=s.race_id
- WHERE s.message_id IS NOT NULL AND r.starts_at>now()
+ WHERE r.starts_at>now()
  ORDER BY r.starts_at;
 END;
 $function$;
@@ -82,7 +88,7 @@ BEGIN
   SELECT r.* FROM public.races r
   WHERE r.starts_at>v_now
     AND r.starts_at-interval '7 days'<=v_now
-    AND r.starts_at-interval '7 days'>v_now-interval '30 seconds'
+    AND r.starts_at-interval '7 days'>v_now-interval '2 hours'
     AND NOT EXISTS(SELECT 1 FROM public.race_checkin_sessions s WHERE s.race_id=r.id)
   ORDER BY r.starts_at
  ), inserted AS (
@@ -92,7 +98,12 @@ BEGIN
   RETURNING id,race_id
  )
  SELECT i.id,d.id,d.name,d.track,d.round_number,d.starts_at,d.flag_emoji
- FROM inserted i JOIN due d ON d.id=i.race_id;
+ FROM inserted i JOIN due d ON d.id=i.race_id
+ UNION ALL
+ SELECT s.id,r.id,r.name,r.track,r.round_number,r.starts_at,r.flag_emoji
+ FROM public.race_checkin_sessions s JOIN public.races r ON r.id=s.race_id
+ WHERE s.message_id IS NULL AND s.opens_at<=v_now
+   AND s.opens_at>v_now-interval '2 hours' AND r.starts_at>v_now;
 END;
 $function$;
 
