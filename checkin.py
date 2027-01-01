@@ -156,6 +156,7 @@ async def dispatch_reminders(client: discord.Client, http: aiohttp.ClientSession
     for row in rows or []:
         channel = await fetch_channel(client, int(row["channel_id"]))
         if channel is None:
+            await rpc(http, "efl_checkin_release_reminder", {"p_session_id": row["session_id"]})
             continue
         old_id = row.get("old_message_id")
         if old_id:
@@ -166,6 +167,8 @@ async def dispatch_reminders(client: discord.Client, http: aiohttp.ClientSession
                 pass
             except (discord.Forbidden, discord.HTTPException):
                 log.exception("Could not remove previous check-in reminder")
+                await rpc(http, "efl_checkin_release_reminder", {"p_session_id": row["session_id"]})
+                continue
         ids = row.get("discord_ids") or []
         if not ids:
             continue
