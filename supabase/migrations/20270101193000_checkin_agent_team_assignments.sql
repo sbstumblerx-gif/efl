@@ -151,7 +151,9 @@ GRANT EXECUTE ON FUNCTION public.efl_checkin_assign_agent(text,uuid,text,uuid) T
 
 CREATE OR REPLACE FUNCTION public.efl_checkin_set_vote(p_token text,p_session_id uuid,p_discord_id text,p_choice text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,market_private AS $function$
-DECLARE v_driver_id uuid; v_race_id uuid; v_season_id uuid;
+DECLARE
+ v_driver_id uuid; v_race_id uuid; v_season_id uuid; v_team_id uuid;
+ v_agent_id uuid; v_fallback_team uuid; v_team_load integer;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM market_private.discord_bot_config c WHERE c.singleton AND c.token=p_token) THEN RAISE EXCEPTION 'Invalid bot token'; END IF;
  IF p_choice NOT IN ('available','unavailable','reserve','unsure') THEN RAISE EXCEPTION 'Invalid check-in choice'; END IF;
@@ -161,10 +163,48 @@ BEGIN
   AND (EXISTS(SELECT 1 FROM public.season_entries e WHERE e.driver_id=d.id AND e.season_id=v_season_id) OR d.free_agent_season_id=v_season_id) LIMIT 1;
  IF v_driver_id IS NULL THEN RAISE EXCEPTION 'No active driver profile is linked to your Discord account for this season'; END IF;
  IF p_choice='reserve' AND EXISTS(SELECT 1 FROM public.season_entries e WHERE e.driver_id=v_driver_id AND e.season_id=v_season_id) THEN RAISE EXCEPTION 'Regular team drivers cannot check in as reserve'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtext(p_session_id::text));
  INSERT INTO public.race_checkins(session_id,driver_id,choice) VALUES(p_session_id,v_driver_id,p_choice)
  ON CONFLICT(session_id,driver_id) DO UPDATE SET choice=excluded.choice,updated_at=now();
+
  IF p_choice NOT IN ('available','reserve') THEN
   DELETE FROM public.race_checkin_agent_assignments WHERE session_id=p_session_id AND driver_id=v_driver_id;
+ END IF;
+
+ -- When a regular driver confirms availability, keep the team at two racers.
+ -- Any replacement pushed out is moved to another team with room, or back to reserve.
+ IF p_choice='available' THEN
+  SELECT e.team_id INTO v_team_id FROM public.season_entries e WHERE e.driver_id=v_driver_id AND e.season_id=v_season_id LIMIT 1;
+  IF v_team_id IS NOT NULL THEN
+   LOOP
+    SELECT
+      (SELECT count(*) FROM public.race_checkins c JOIN public.drivers d ON d.id=c.driver_id
+       JOIN public.season_entries e ON e.driver_id=d.id AND e.season_id=v_season_id
+       WHERE c.session_id=p_session_id AND c.choice='available' AND d.active AND e.team_id=v_team_id)
+      + (SELECT count(*) FROM public.race_checkin_agent_assignments a WHERE a.session_id=p_session_id AND a.team_id=v_team_id)
+    INTO v_team_load;
+    EXIT WHEN v_team_load<=2;
+    SELECT a.driver_id INTO v_agent_id FROM public.race_checkin_agent_assignments a
+      WHERE a.session_id=p_session_id AND a.team_id=v_team_id ORDER BY a.assigned_at DESC LIMIT 1;
+    EXIT WHEN v_agent_id IS NULL;
+    DELETE FROM public.race_checkin_agent_assignments WHERE session_id=p_session_id AND driver_id=v_agent_id;
+    SELECT t.id INTO v_fallback_team FROM public.teams t
+    WHERE EXISTS(SELECT 1 FROM public.season_entries e WHERE e.team_id=t.id AND e.season_id=v_season_id)
+      AND (
+       SELECT count(*) FROM public.race_checkins c JOIN public.drivers d ON d.id=c.driver_id
+       JOIN public.season_entries e ON e.driver_id=d.id AND e.season_id=v_season_id
+       WHERE c.session_id=p_session_id AND c.choice='available' AND d.active AND e.team_id=t.id
+      ) + (
+       SELECT count(*) FROM public.race_checkin_agent_assignments a WHERE a.session_id=p_session_id AND a.team_id=t.id
+      ) < 2
+    ORDER BY random() LIMIT 1;
+    IF v_fallback_team IS NOT NULL THEN
+     INSERT INTO public.race_checkin_agent_assignments(session_id,driver_id,team_id)
+     VALUES(p_session_id,v_agent_id,v_fallback_team);
+    END IF;
+    v_agent_id:=NULL; v_fallback_team:=NULL;
+   END LOOP;
+  END IF;
  END IF;
  RETURN true;
 END;$function$;
