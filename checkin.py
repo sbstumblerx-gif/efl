@@ -157,8 +157,8 @@ class ChooseAgentTeamButton(discord.ui.Button):
 
 
 def _driver_line(driver: dict[str, Any]) -> str:
-    number = driver.get("number")
-    prefix = f"**#{number}** " if number is not None else ""
+    number_emoji = driver.get("number_emoji") or ""
+    prefix = f"{number_emoji} " if number_emoji else ""
     ping = f" <@{driver['discord_id']}>" if driver.get("discord_id") else ""
     replacement = " · **Replacement driver**" if driver.get("replacement") else ""
     return f"{prefix}{driver.get('name', 'Unknown')}{ping}{replacement}"
