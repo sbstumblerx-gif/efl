@@ -217,9 +217,15 @@ async def supabase_rpc(session: aiohttp.ClientSession, function: str, payload: d
         if response.status >= 400:
             detail = await response.text()
             raise SupabaseReadError(f"Supabase RPC {function} failed ({response.status}): {detail[:300]}")
-        if response.content_length == 0:
+        if response.status == 204 or response.content_length == 0:
             return None
-        return await response.json()
+        body = await response.text()
+        if not body.strip():
+            return None
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise SupabaseReadError(f"Supabase RPC {function} returned invalid JSON.") from exc
 
 
 async def fetch_guild_members(guild: discord.Guild) -> list[dict[str, str]]:
