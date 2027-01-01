@@ -245,14 +245,44 @@ async def dispatch_market_notifications() -> None:
         for row in rows or []:
             notification_id = row["id"]
             try:
-                role_id = row.get("team_role_id")
                 driver_id = row.get("driver_discord_id")
-                if not role_id or not driver_id:
-                    raise ValueError("The team role or driver's Discord account is not configured.")
-                emoji = resolve_stored_emoji(row.get("team_emoji"), EFL_GUILD_ID)
-                prefix = f"{emoji} " if emoji else ""
-                content = f"{prefix}<@&{role_id}> just {row['event_type']} <@{driver_id}>"
-                await channel.send(content, allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False))
+                driver = f"<@{driver_id}>" if driver_id else discord.utils.escape_mentions(row.get("driver_name") or "Unknown driver")
+                old_team = row.get("old_team_name")
+                new_team = row.get("new_team_name")
+                old_emoji = resolve_stored_emoji(row.get("old_team_emoji"), EFL_GUILD_ID) if old_team else ""
+                new_emoji = resolve_stored_emoji(row.get("new_team_emoji"), EFL_GUILD_ID) if new_team else ""
+                old_role = f"<@&{row['old_team_role_id']}>" if row.get("old_team_role_id") else ""
+                new_role = f"<@&{row['new_team_role_id']}>" if row.get("new_team_role_id") else ""
+
+                if row["event_type"] == "signed":
+                    prefix = f"{new_emoji} " if new_emoji else ""
+                    team_ping = f"{new_role} " if new_role else ""
+                    content = f"{prefix}{team_ping}{driver} has joined **{new_team or 'a team'}** as a driver."
+                elif row["event_type"] == "transferred":
+                    old_prefix = f"{old_emoji} " if old_emoji else ""
+                    new_prefix = f"{new_emoji} " if new_emoji else ""
+                    team_pings = " ".join(ping for ping in (old_role, new_role) if ping)
+                    ping_prefix = f"{team_pings} " if team_pings else ""
+                    content = (
+                        f"{ping_prefix}{driver} has transferred from "
+                        f"{old_prefix}**{old_team or 'previous team'}** to "
+                        f"{new_prefix}**{new_team or 'Free Agent'}**."
+                    )
+                elif row["event_type"] == "fired":
+                    prefix = f"{old_emoji} " if old_emoji else ""
+                    team_ping = f"{old_role} " if old_role else ""
+                    content = (
+                        f"{prefix}{team_ping}{driver} has left **{old_team or 'their team'}** "
+                        "and is now a **Free Agent** (no team seat)."
+                    )
+                else:
+                    raise ValueError(f"Unknown driver transition event: {row['event_type']}")
+
+                await channel.send(
+                    content,
+                    allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
+                )
+                log.info("Delivered driver transition notification %s (%s)", notification_id, row["event_type"])
                 await supabase_rpc(session, "complete_efl_discord_notification", {
                     "p_token": EFL_NOTIFICATION_TOKEN, "p_notification_id": notification_id, "p_error": None,
                 })
