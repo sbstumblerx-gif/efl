@@ -46,7 +46,6 @@ EFL_ROLE_IDS = {
     "principal": 1578854082062454834,
 }
 _role_sync_in_progress: set[int] = set()
-_dm_permission_test_sent = False
 _signup_review_views_restored = False
 
 
