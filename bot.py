@@ -1146,21 +1146,27 @@ async def render_lineup_message() -> str:
 
 
 class SignupEntrySelect(discord.ui.Select):
-    def __init__(self, teams: list[dict[str, Any]], open_slots: list[dict[str, str]]):
+    def __init__(self, teams: list[dict[str, Any]], open_slots: list[dict[str, str]], role: str):
+        role_slots = [item for item in open_slots if item["role"] == role]
         options = [
             discord.SelectOption(
                 label=f"{item['team_name']} — {item['role_label']}"[:100],
                 value=f"{item['role']}|{item['team_id']}",
                 emoji={"Team principal": "🏁", "Driver": "🏎️", "Reserve driver": "🛞"}.get(item["role"], "🏁"),
             )
-            for item in open_slots[:25]
+            for item in role_slots
         ]
+        labels = {
+            "Driver": "Apply for a race-driver seat…",
+            "Reserve driver": "Apply for a reserve seat…",
+            "Team principal": "Apply for a principal seat…",
+        }
         super().__init__(
-            placeholder="Apply for an open EFL seat…",
+            placeholder=labels[role],
             min_values=1,
             max_values=1,
             options=options,
-            custom_id="efl:lineup:apply",
+            custom_id=f"efl:lineup:apply:{role.lower().replace(' ', '-')}",
         )
         self.teams = {str(team["id"]): team for team in teams}
 
@@ -1198,7 +1204,9 @@ class SignupEntrySelect(discord.ui.Select):
 class SignupEntryView(discord.ui.View):
     def __init__(self, teams: list[dict[str, Any]], open_slots: list[dict[str, str]]):
         super().__init__(timeout=None)
-        self.add_item(SignupEntrySelect(teams, open_slots))
+        for role in ("Driver", "Reserve driver", "Team principal"):
+            if any(item["role"] == role for item in open_slots):
+                self.add_item(SignupEntrySelect(teams, open_slots, role))
 
 
 async def build_signup_entry_view() -> SignupEntryView:
