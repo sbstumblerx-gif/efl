@@ -34,6 +34,7 @@ EFL_ANNOUNCEMENT_CHANNEL_ID = 1579202925522059294
 EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
 EFL_LINEUP_CHANNEL_ID = 1588825232729444497
 EFL_LINEUP_HEADER_EMOJI = "<:efl:1588821763662553214>"
+EFL_AI_ROLE_ID = 1582319899273994300
 EFL_LINEUP_TEAM_ORDER = [
     "Mercedes", "Red Bull", "McLaren", "Ferrari", "Racing Bulls",
     "Alpine", "Haas", "Williams", "Sauber", "Aston Martin",
@@ -2623,12 +2624,18 @@ async def on_message(message: discord.Message) -> None:
     if message.author.bot or not client.user:
         return
     is_mention = client.user in message.mentions
+    is_ai_role_mention = any(role.id == EFL_AI_ROLE_ID for role in message.role_mentions)
     is_reply = await message_replies_to_efl_bot(message)
-    if not is_mention and not is_reply:
+    if not is_mention and not is_ai_role_mention and not is_reply:
         return
 
+    log.info(
+        "EFL AI message received: message_id=%s author_id=%s role_mention=%s direct_mention=%s reply=%s",
+        message.id, message.author.id, is_ai_role_mention, is_mention, is_reply,
+    )
     prompt_text = message.content
     prompt_text = prompt_text.replace(f"<@{client.user.id}>", "").replace(f"<@!{client.user.id}>", "")
+    prompt_text = prompt_text.replace(f"<@&{EFL_AI_ROLE_ID}>", "").strip()
     prompt_text = prompt_text.strip()
     if not prompt_text:
         prompt_text = "The user tagged or replied to you without adding a question. Greet them briefly and ask how you can help with EFL."
