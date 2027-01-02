@@ -1634,6 +1634,8 @@ async def send_driver_comparison(
     await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+@app_commands.allowed_installs(guilds=True, users=True)
 compare_group = app_commands.Group(
     name="compare",
     description="Compare EFL drivers head-to-head.",
