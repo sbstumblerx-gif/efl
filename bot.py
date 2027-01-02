@@ -1153,8 +1153,17 @@ class SignupEntrySelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         role, team_id = self.values[0].split("|", 1)
         if role == "Driver":
+            try:
+                existing_profile = await load_signup_driver_profile(interaction.user.id)
+            except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+                log.exception("Could not load linked driver profile for signup user %s", interaction.user.id)
+                existing_profile = None
             await interaction.response.send_modal(
-                SignupDetailsModal(interaction.user.id, ["Driver"], preferred_team_id=team_id)
+                SignupDetailsModal(
+                    interaction.user.id, ["Driver"],
+                    preferred_team_id=team_id,
+                    existing_profile=existing_profile,
+                )
             )
             return
         team = self.teams.get(team_id)
@@ -1650,6 +1659,18 @@ async def load_signup_teams() -> list[dict[str, Any]]:
         )
 
 
+async def load_signup_driver_profile(discord_id: int) -> dict[str, Any] | None:
+    """Return the existing driver profile linked to this Discord account, if any."""
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        rows = await supabase_get(session, "drivers", {
+            "select": "id,name,number,nationality,discord_id",
+            "discord_id": f"eq.{discord_id}",
+            "limit": "1",
+        })
+    return rows[0] if rows else None
+
+
 def signup_clean(value: str, limit: int = 100) -> str:
     return discord.utils.escape_mentions(discord.utils.escape_markdown(value.strip()))[:limit]
 
@@ -1664,7 +1685,7 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
     numbers = discord.ui.TextInput(
         label="3 desired driver numbers, in order",
         placeholder="Example: 88, 27, 11",
-        min_length=5,
+        min_length=1,
         max_length=20,
     )
     nationality = discord.ui.TextInput(
@@ -1674,11 +1695,22 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
         max_length=50,
     )
 
-    def __init__(self, owner_id: int, roles: list[str], preferred_team_id: str | None = None):
+    def __init__(
+        self,
+        owner_id: int,
+        roles: list[str],
+        preferred_team_id: str | None = None,
+        existing_profile: dict[str, Any] | None = None,
+    ):
         super().__init__()
         self.owner_id = owner_id
         self.roles = roles
         self.preferred_team_id = preferred_team_id
+        self.existing_profile = existing_profile or {}
+        self.driver_name.default = str(self.existing_profile.get("name") or "")
+        existing_number = self.existing_profile.get("number")
+        self.numbers.default = f"{existing_number}, " if existing_number is not None else ""
+        self.nationality.default = str(self.existing_profile.get("nationality") or "")
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != self.owner_id:
@@ -1758,7 +1790,14 @@ class SignupRolesView(discord.ui.View):
             return
         self.roles = roles
         if "Driver" in roles or "Reserve driver" in roles:
-            await interaction.response.send_modal(SignupDetailsModal(interaction.user.id, roles))
+            try:
+                existing_profile = await load_signup_driver_profile(interaction.user.id)
+            except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+                log.exception("Could not load linked driver profile for signup user %s", interaction.user.id)
+                existing_profile = None
+            await interaction.response.send_modal(
+                SignupDetailsModal(interaction.user.id, roles, existing_profile=existing_profile)
+            )
             self.stop()
             return
         try:
