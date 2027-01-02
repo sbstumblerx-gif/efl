@@ -1122,7 +1122,7 @@ async def render_lineup_message() -> str:
             lines.append(f"{identity}{driver_mention}")
         lines.append("")
 
-    content = "\\n".join(lines).rstrip()
+    content = "\n".join(lines).rstrip()
     if len(content) > 1900:
         raise ValueError(f"Rendered EFL line-up exceeds Discord message limit ({len(content)} characters).")
     return content
