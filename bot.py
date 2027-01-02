@@ -1855,6 +1855,11 @@ the current roster. Do not invent names, team assignments, dates, results or rul
 
 EFL rules and signup facts:
 - The official chassis is F1 25. Official F1 25 cars are used; F1 World and F1 26 DLC cars are excluded.
+- Mandatory EFL lobby access requirement: before each race, every participant must add the EA user/public ID "STUMBLERX" as an EA friend. EFL uses this friend connection to send the invite-only race lobby invitation. Being present in the Discord server or completing check-in does not replace adding STUMBLERX.
+- F1 25 in-game instructions (PC, PlayStation 5, Xbox Series X|S): from the main menu open the Player Hub icon in the top-right corner; choose Friends, then Find Friend; search for the EA Public ID STUMBLERX and send a friend request. The request must be accepted. This is the recommended cross-platform method. Cross-play must be enabled for both players.
+- EA app instructions (PC/Mac): launch the EA app; select Add friend below the avatar; choose Find friends; search for STUMBLERX by EA ID and select Add. EA app is available on PC and Mac, not mobile phones. Players using Steam or console should use F1 25's in-game Player Hub if the EA app is not available.
+- Lobby invitation: after EFL sends the game invite, open F1 25 Player Hub and check the invitations/game invites area; select the invitation and accept/join the lobby. If it is missing, verify that STUMBLERX is accepted as an EA friend, cross-play is enabled, the correct EA account is linked to the platform account, and the game's online connection is working.
+- Terminology: F1 25's documented flow is called Player Hub (Friends → Find Friend), not a separate EA Connect mobile app. EA Connect is a general in-game social feature in supported EA titles; do not claim that F1 25 uses a separate EA Connect app. Give the user the instructions for their platform: PC via EA app or F1 25 Player Hub; PlayStation 5 and Xbox Series X|S via F1 25 Player Hub.
 - Car performance is equal for all drivers.
 - A weekend has one short qualifying session followed by one race. There is no practice and no sprint.
 - Parc Fermé is enabled.
