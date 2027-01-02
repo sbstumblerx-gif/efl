@@ -1098,7 +1098,10 @@ async def render_lineup_message() -> str:
         lines.append("Drivers:")
 
         team_entries = entries_by_team.get(str(team.get("id")), [])
-        team_entries.sort(key=lambda entry: (\n            int(driver_by_id.get(str(entry.get("driver_id")), {}).get("number") or 999),\n            str(driver_by_id.get(str(entry.get("driver_id")), {}).get("name") or "").casefold(),\n        ))
+        team_entries.sort(key=lambda entry: (
+            int(driver_by_id.get(str(entry.get("driver_id")), {}).get("number") or 999),
+            str(driver_by_id.get(str(entry.get("driver_id")), {}).get("name") or "").casefold(),
+        ))
         selected = team_entries[:2]
         for seat_index in range(2):
             if seat_index >= len(selected):
