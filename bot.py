@@ -32,6 +32,12 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 EFL_GUILD_ID = 1578832432428228771
 EFL_ANNOUNCEMENT_CHANNEL_ID = 1579202925522059294
 EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
+EFL_LINEUP_CHANNEL_ID = 1588825232729444497
+EFL_LINEUP_HEADER_EMOJI = "<:efl:1588821763662553214>"
+EFL_LINEUP_TEAM_ORDER = [
+    "Mercedes", "Red Bull", "McLaren", "Ferrari", "Racing Bulls",
+    "Alpine", "Haas", "Williams", "Sauber", "Aston Martin",
+]
 EFL_WAKE_URL = "https://efl-discord-bot-4sir.onrender.com/wake"
 EFL_ROLE_IDS = {
     "reserve": 1578854238581293186,
@@ -1013,6 +1019,155 @@ def resolve_stored_emoji(value: Any, guild_id: Any = None) -> str:
         pass
     return stored
 
+
+
+async def render_lineup_message() -> str:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        seasons, teams, drivers = await asyncio.gather(
+            supabase_get_all(session, "seasons", {
+                "select": "id,name,archived,created_at",
+                "order": "created_at.desc",
+            }),
+            supabase_get_all(session, "teams", {
+                "select": "id,name,emoji,discord_role_id",
+            }),
+            supabase_get_all(session, "drivers", {
+                "select": "id,name,discord_id,number_emoji",
+            }),
+        )
+        season = next((item for item in seasons if not item.get("archived")), None)
+        if season is None:
+            season = seasons[0] if seasons else None
+        if season is None:
+            raise SupabaseReadError("No EFL season is available for the line-up.")
+
+        entries = await supabase_get_all(session, "season_entries", {
+            "select": "season_id,driver_id,team_id",
+            "season_id": f"eq.{season['id']}",
+        })
+
+    guild = client.get_guild(EFL_GUILD_ID)
+    if guild is None:
+        raise RuntimeError("EFL Discord server is unavailable.")
+
+    team_by_name = {str(team.get("name", "")).casefold(): team for team in teams}
+    driver_by_id = {str(driver.get("id")): driver for driver in drivers}
+    entries_by_team: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        entries_by_team.setdefault(str(entry.get("team_id")), []).append(entry)
+
+    principal_role_id = EFL_ROLE_IDS["principal"]
+    principal_mentions: dict[str, list[str]] = {}
+    team_role_to_name = {
+        int(team["discord_role_id"]): str(team["name"])
+        for team in teams
+        if str(team.get("discord_role_id", "")).isdigit()
+    }
+    try:
+        async for member in guild.fetch_members(limit=None):
+            member_role_ids = {role.id for role in member.roles}
+            if principal_role_id not in member_role_ids:
+                continue
+            for role_id, team_name in team_role_to_name.items():
+                if role_id in member_role_ids:
+                    principal_mentions.setdefault(team_name.casefold(), []).append(
+                        f"<@{member.id}>"
+                    )
+    except (discord.HTTPException, discord.Forbidden):
+        log.exception("Could not resolve EFL team principals for line-up")
+        raise
+
+    lines = [
+        f"{EFL_LINEUP_HEADER_EMOJI} Euro Formula League - {season.get('name') or 'Season 1'} Line-up {EFL_LINEUP_HEADER_EMOJI}",
+        "",
+    ]
+    for team_name in EFL_LINEUP_TEAM_ORDER:
+        team = team_by_name.get(team_name.casefold())
+        if not team:
+            log.warning("Line-up team is missing from Supabase: %s", team_name)
+            continue
+
+        team_emoji = resolve_stored_emoji(team.get("emoji"), EFL_GUILD_ID) or "🏎️"
+        role_id = team.get("discord_role_id")
+        team_role_ping = f"<@&{role_id}>" if str(role_id or "").isdigit() else " "
+        principals = principal_mentions.get(team_name.casefold(), [])
+        principal_text = " ".join(dict.fromkeys(principals)) if principals else "TBC"
+        lines.append(f"{team_emoji} {team_role_ping}")
+        lines.append(f"{team_emoji} {principal_text}")
+        lines.append("Drivers:")
+
+        team_entries = entries_by_team.get(str(team.get("id")), [])
+        team_entries.sort(key=lambda entry: str(entry.get("driver_id", "")))
+        selected = team_entries[:2]
+        for seat_index in range(2):
+            if seat_index >= len(selected):
+                lines.append("TBC")
+                continue
+            driver = driver_by_id.get(str(selected[seat_index].get("driver_id")))
+            if not driver:
+                lines.append("TBC")
+                continue
+            number_emoji = resolve_stored_emoji(driver.get("number_emoji"), EFL_GUILD_ID)
+            discord_id = driver.get("discord_id")
+            driver_mention = (
+                f"<@{discord_id}>"
+                if str(discord_id or "").isdigit()
+                else discord.utils.escape_mentions(str(driver.get("name") or "Unknown driver"))
+            )
+            identity = f"{number_emoji} " if number_emoji else ""
+            lines.append(f"{identity}{driver_mention}")
+        lines.append("")
+
+    content = "\\n".join(lines).rstrip()
+    if len(content) > 1900:
+        raise ValueError(f"Rendered EFL line-up exceeds Discord message limit ({len(content)} characters).")
+    return content
+
+
+async def ensure_efl_lineup_message() -> None:
+    channel = client.get_channel(EFL_LINEUP_CHANNEL_ID)
+    if channel is None:
+        channel = await client.fetch_channel(EFL_LINEUP_CHANNEL_ID)
+    if not hasattr(channel, "history") or not hasattr(channel, "send"):
+        log.error("EFL line-up channel does not support messages")
+        return
+
+    content = await render_lineup_message()
+    async for message in channel.history(limit=100):
+        if (
+            client.user
+            and message.author.id == client.user.id
+            and message.content.startswith(f"{EFL_LINEUP_HEADER_EMOJI} Euro Formula League - ")
+        ):
+            if message.content != content:
+                await message.edit(
+                    content=content,
+                    allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
+                )
+                log.info("Updated the existing EFL line-up message")
+            return
+
+    await channel.send(
+        content,
+        allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
+    )
+    log.info("Posted the EFL line-up message in channel %s", EFL_LINEUP_CHANNEL_ID)
+
+
+@tasks.loop(seconds=60)
+async def dispatch_lineup_updates() -> None:
+    if not client.is_ready():
+        return
+    try:
+        await ensure_efl_lineup_message()
+    except Exception:
+        log.exception("Could not create or update the EFL line-up message")
+
+
+@dispatch_lineup_updates.before_loop
+async def before_lineup_updates() -> None:
+    await client.wait_until_ready()
 
 def team_role_color(team: dict[str, Any] | None, guild_id: Any = None) -> discord.Color:
     if team and team.get("discord_role_id") and guild_id:
@@ -2166,6 +2321,9 @@ async def on_message(message: discord.Message) -> None:
 async def on_ready() -> None:
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
     await ensure_render_wakeup_message()
+    if not dispatch_lineup_updates.is_running():
+        dispatch_lineup_updates.start()
+    await ensure_efl_lineup_message()
     if not dispatch_market_notifications.is_running():
         dispatch_market_notifications.start()
     if not dispatch_role_sync.is_running():
