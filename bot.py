@@ -1145,7 +1145,7 @@ async def ensure_efl_lineup_message() -> None:
             client.user
             and message.author.id == client.user.id
             and message.content.startswith(f"{EFL_LINEUP_HEADER_EMOJI} ")
-            and "Line-up**" in message.content.splitlines()[0]
+            and "Line-up" in message.content.splitlines()[0]
         ):
             existing_messages.append(message)
 
