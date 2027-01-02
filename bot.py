@@ -34,6 +34,7 @@ EFL_ANNOUNCEMENT_CHANNEL_ID = 1579202925522059294
 EFL_WAKEUP_CHANNEL_ID = 1587059789072961647
 EFL_LINEUP_CHANNEL_ID = 1588825232729444497
 EFL_LINEUP_HEADER_EMOJI = "<:efl:1588821763662553214>"
+EFL_TEST_CHECKIN_CHANNEL_ID = 1588510003239854256
 EFL_AI_ROLE_ID = 1582319899273994300
 EFL_LINEUP_TEAM_ORDER = [
     "Mercedes", "Red Bull", "McLaren", "Ferrari", "Racing Bulls",
@@ -154,6 +155,37 @@ def render_wakeup_view() -> discord.ui.View:
         emoji="🔄",
     ))
     return view
+
+
+async def cleanup_test_checkin_channel() -> None:
+    """Remove the completed test check-in event and its dedicated Discord channel."""
+    guild = client.get_guild(EFL_GUILD_ID)
+    if guild is None:
+        log.error("Cannot clean up test check-in channel: EFL guild is unavailable")
+        return
+
+    # Remove any Discord scheduled event attached to the test channel.
+    try:
+        scheduled_events = await guild.fetch_scheduled_events()
+        for scheduled_event in scheduled_events:
+            if scheduled_event.channel_id == EFL_TEST_CHECKIN_CHANNEL_ID:
+                await scheduled_event.delete()
+                log.info("Deleted test check-in scheduled event %s", scheduled_event.id)
+    except discord.NotFound:
+        pass
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("Could not delete the test check-in scheduled event")
+
+    try:
+        channel = client.get_channel(EFL_TEST_CHECKIN_CHANNEL_ID)
+        if channel is None:
+            channel = await client.fetch_channel(EFL_TEST_CHECKIN_CHANNEL_ID)
+        await channel.delete(reason="EFL test check-in completed successfully")
+        log.info("Deleted completed test check-in channel %s", EFL_TEST_CHECKIN_CHANNEL_ID)
+    except discord.NotFound:
+        log.info("Test check-in channel %s was already deleted", EFL_TEST_CHECKIN_CHANNEL_ID)
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("Could not delete test check-in channel %s", EFL_TEST_CHECKIN_CHANNEL_ID)
 
 
 async def ensure_render_wakeup_message() -> None:
@@ -2687,6 +2719,7 @@ async def on_message(message: discord.Message) -> None:
 async def on_ready() -> None:
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
     await restore_signup_review_views()
+    await cleanup_test_checkin_channel()
     await ensure_render_wakeup_message()
     if not dispatch_lineup_updates.is_running():
         dispatch_lineup_updates.start()
