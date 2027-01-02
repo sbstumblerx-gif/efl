@@ -1823,6 +1823,85 @@ class SignupRolesView(discord.ui.View):
         self.stop()
 
 
+
+class SignupReviewButton(discord.ui.Button):
+    def __init__(self, application_id: str, action: str, label: str, style: discord.ButtonStyle, applicant_id: int, team_id: str):
+        super().__init__(label=label, style=style, custom_id=f"efl:signup:{action}:{application_id}:{team_id}")
+        self.applicant_id = applicant_id
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        parts = (self.custom_id or "").split(":")
+        if len(parts) != 5:
+            await interaction.response.send_message("This application action is invalid.", ephemeral=True)
+            return
+        _, _, action, application_id, team_id = parts
+        if not EFL_NOTIFICATION_TOKEN:
+            await interaction.response.send_message("Application review is temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+                result = await supabase_rpc(session, "review_efl_signup_application", {
+                    "p_token": EFL_NOTIFICATION_TOKEN,
+                    "p_application_id": application_id,
+                    "p_actor_discord_id": str(interaction.user.id),
+                    "p_action": action,
+                    "p_team_id": team_id,
+                })
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not review EFL signup application %s", application_id)
+            await interaction.followup.send("The application could not be processed. Please try again.", ephemeral=True)
+            return
+        status = result.get("status") if isinstance(result, dict) else str(result)
+        messages = {
+            "accepted": "Application accepted. The EFL database has been updated.",
+            "declined": "Application declined.",
+            "already_reviewed": "This application has already been reviewed by someone else.",
+            "not_authorized": "Only a principal for the requested team can review this application.",
+            "seat_full": "That team's two race-driver seats are already filled.",
+            "number_unavailable": "All three requested driver numbers are already in use. Contact an administrator.",
+            "driver_already_has_seat": "This driver already has a seat in the active season.",
+            "principal_seat_filled": "That team already has a principal.",
+        }
+        await interaction.followup.send(messages.get(status, f"Application review result: {status}"), ephemeral=True)
+        if status in {"accepted", "declined"} and interaction.message:
+            for child in self.view.children if self.view else []:
+                child.disabled = True
+            try:
+                await interaction.message.edit(view=self.view)
+            except discord.HTTPException:
+                log.warning("Could not disable reviewed application buttons for %s", application_id)
+
+
+class SignupReviewView(discord.ui.View):
+    def __init__(self, application_id: str, applicant_id: int, team_id: str):
+        super().__init__(timeout=None)
+        self.add_item(SignupReviewButton(application_id, "accept", "Accept", discord.ButtonStyle.success, applicant_id, team_id))
+        self.add_item(SignupReviewButton(application_id, "decline", "Decline", discord.ButtonStyle.danger, applicant_id, team_id))
+        self.add_item(discord.ui.Button(
+            label="Talk",
+            style=discord.ButtonStyle.link,
+            url=f"https://discord.com/users/{applicant_id}",
+        ))
+
+
+async def notify_signup_principals(
+    recipient_ids: list[str], application_id: str, applicant_id: int,
+    team_id: str, embed: discord.Embed,
+) -> int:
+    delivered = 0
+    for raw_id in recipient_ids:
+        if not str(raw_id).isdigit():
+            continue
+        try:
+            user = await client.fetch_user(int(raw_id))
+            await user.send(embed=embed, view=SignupReviewView(application_id, applicant_id, team_id))
+            delivered += 1
+        except (discord.Forbidden, discord.HTTPException):
+            log.warning("Could not DM EFL signup application %s to principal %s", application_id, raw_id)
+    return delivered
+
+
 class SignupApplicationView(discord.ui.View):
     def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]], roles: list[str], preferred_team_id: str | None = None):
         super().__init__(timeout=300)
@@ -1902,6 +1981,52 @@ class SignupApplicationView(discord.ui.View):
                 inline=False,
             )
         embed.set_footer(text="Euro Formula League · Application receipt")
+        if not EFL_NOTIFICATION_TOKEN:
+            await interaction.followup.send("Applications are temporarily unavailable because the bot's notification connection is not configured.", ephemeral=True)
+            return
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+                submission = await supabase_rpc(session, "submit_efl_signup_application", {
+                    "p_token": EFL_NOTIFICATION_TOKEN,
+                    "p_applicant_discord_id": str(interaction.user.id),
+                    "p_applicant_name": str(interaction.user),
+                    "p_roles": self.roles,
+                    "p_driver_name": self.details.get("driver_name"),
+                    "p_numbers": self.details.get("numbers", []),
+                    "p_nationality": self.details.get("nationality"),
+                    "p_first_team_id": self.first_team_id,
+                    "p_second_team_id": self.second_team_id,
+                })
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not save EFL signup application for %s", interaction.user.id)
+            await interaction.followup.send("Your application could not be saved. Please try again later.", ephemeral=True)
+            return
+        if not isinstance(submission, dict) or not submission.get("application_id"):
+            await interaction.followup.send("The application could not be saved. Please try again later.", ephemeral=True)
+            return
+        application_id = str(submission["application_id"])
+        recipients = [str(value) for value in (submission.get("recipient_discord_ids") or [])]
+        review_team_id = str(submission.get("review_team_id") or self.first_team_id)
+        review_embed = discord.Embed(
+            title="EFL application awaiting your decision",
+            description=f"**Applicant:** {interaction.user.mention} (ID: {interaction.user.id})",
+            color=discord.Color.dark_blue(),
+            timestamp=datetime.now(timezone.utc),
+        )
+        review_embed.add_field(name="Desired role(s)", value=", ".join(self.roles), inline=False)
+        if has_driver_role:
+            review_embed.add_field(name="Driver name", value=signup_clean(self.details["driver_name"]), inline=True)
+            review_embed.add_field(name="Number preferences", value=" → ".join(f"**#{number}**" for number in self.details["numbers"]), inline=True)
+            review_embed.add_field(name="Nationality", value=signup_clean(self.details.get("nationality") or "Not provided"), inline=True)
+        review_embed.add_field(name="First team choice", value=signup_clean(str(first_team["name"])), inline=True)
+        review_embed.add_field(name="Second team choice", value=signup_clean(str(second_team["name"])) if second_team else "Not provided", inline=True)
+        review_embed.set_footer(text=f"EFL application · {application_id}")
+        delivered = await notify_signup_principals(recipients, application_id, interaction.user.id, review_team_id, review_embed)
+        if delivered:
+            log.info("Delivered EFL signup application %s to %s principal(s)", application_id, delivered)
+        else:
+            log.warning("No principal DM delivered for EFL signup application %s; channel receipt is the fallback", application_id)
+
         channel = client.get_channel(SIGNUP_APPLICATION_CHANNEL_ID)
         if channel is None:
             try:
@@ -1922,7 +2047,7 @@ class SignupApplicationView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        confirmation = f"Your EFL application has been submitted to <#{SIGNUP_APPLICATION_CHANNEL_ID}>."
+        confirmation = f"Your EFL application has been saved. {f'It was sent by DM to {delivered} team principal(s).' if delivered else 'No principal DM could be delivered, so the receipt was posted in the application channel.'} You can check the application channel <#{SIGNUP_APPLICATION_CHANNEL_ID}>."
         if has_driver_role:
             confirmation += " Please remember to DM your driver portrait as instructed in the receipt."
         await interaction.followup.send(confirmation, ephemeral=True)
