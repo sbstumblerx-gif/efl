@@ -46,6 +46,7 @@ EFL_ROLE_IDS = {
     "principal": 1578854082062454834,
 }
 _role_sync_in_progress: set[int] = set()
+_dm_permission_test_sent = False
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -2452,7 +2453,18 @@ async def on_message(message: discord.Message) -> None:
 
 @client.event
 async def on_ready() -> None:
+    global _dm_permission_test_sent
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
+    if not _dm_permission_test_sent:
+        _dm_permission_test_sent = True
+        try:
+            dm_test_user = await client.fetch_user(1258775536243703828)
+            await dm_test_user.send("Moi")
+            log.info("DM permission test succeeded for user 1258775536243703828")
+        except discord.Forbidden:
+            log.warning("DM permission test failed: user 1258775536243703828 does not accept DMs from the bot.")
+        except discord.HTTPException:
+            log.exception("DM permission test failed due to a Discord HTTP error.")
     await ensure_render_wakeup_message()
     if not dispatch_lineup_updates.is_running():
         dispatch_lineup_updates.start()
