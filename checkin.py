@@ -195,13 +195,14 @@ async def fetch_channel(client: discord.Client, channel_id: int) -> discord.abc.
     return channel if hasattr(channel, "send") else None
 
 
-async def refresh_open_sessions(client: discord.Client, http: aiohttp.ClientSession) -> None:
+async def refresh_open_sessions(client: discord.Client, http: aiohttp.ClientSession, register_views: bool = True) -> None:
     rows = await rpc(http, "efl_checkin_open_sessions", {})
     for row in rows or []:
         if not row.get("message_id"):
             continue
         view = CheckInView(row["session_id"])
-        client.add_view(view)
+        if register_views:
+            client.add_view(view)
         try:
             channel = await fetch_channel(client, int(row["channel_id"]))
             if channel is None:
@@ -255,7 +256,7 @@ async def checkin_scheduler() -> None:
                 client.add_view(view)
                 log.info("Created check-in for race %s", row["race_id"])
             # Keep the live check-in roster in sync with seat/team changes while preserving its buttons.
-            await refresh_open_sessions(client, http)
+            await refresh_open_sessions(client, http, register_views=False)
             await dispatch_reminders(client, http)
         except Exception:
             log.exception("Check-in scheduler pass failed")
