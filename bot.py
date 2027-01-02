@@ -1884,6 +1884,7 @@ class SignupReviewButton(discord.ui.Button):
             "already_reviewed": "This application has already been reviewed by someone else.",
             "not_authorized": "Only a principal for the requested team can review this application.",
             "seat_full": "That team's two race-driver seats are already filled.",
+            "reserve_seat_full": "That team's reserve-driver seat is already filled.",
             "number_unavailable": "All three requested driver numbers are already in use. Contact an administrator.",
             "driver_already_has_seat": "This driver already has a seat in the active season.",
             "principal_seat_filled": "That team already has a principal.",
