@@ -47,6 +47,7 @@ EFL_ROLE_IDS = {
 }
 _role_sync_in_progress: set[int] = set()
 _dm_permission_test_sent = False
+_signup_review_views_restored = False
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -1902,6 +1903,25 @@ async def notify_signup_principals(
     return delivered
 
 
+async def restore_signup_review_views() -> None:
+    global _signup_review_views_restored
+    if _signup_review_views_restored or not EFL_NOTIFICATION_TOKEN:
+        return
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+            rows = await supabase_rpc(session, "list_efl_pending_signup_reviews", {"p_token": EFL_NOTIFICATION_TOKEN})
+        for row in rows or []:
+            client.add_view(SignupReviewView(
+                str(row["application_id"]),
+                int(row["applicant_discord_id"]),
+                str(row["team_id"]),
+            ))
+        _signup_review_views_restored = True
+        log.info("Restored %s pending EFL signup review view(s)", len(rows or []))
+    except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError, KeyError, TypeError, ValueError):
+        log.exception("Could not restore pending EFL signup review views")
+
+
 class SignupApplicationView(discord.ui.View):
     def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]], roles: list[str], preferred_team_id: str | None = None):
         super().__init__(timeout=300)
@@ -2629,6 +2649,7 @@ async def on_ready() -> None:
             log.warning("DM permission test failed: user 1258775536243703828 does not accept DMs from the bot.")
         except discord.HTTPException:
             log.exception("DM permission test failed due to a Discord HTTP error.")
+    await restore_signup_review_views()
     await ensure_render_wakeup_message()
     if not dispatch_lineup_updates.is_running():
         dispatch_lineup_updates.start()
