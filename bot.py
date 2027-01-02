@@ -1097,7 +1097,7 @@ async def render_lineup_message() -> str:
         principals = principal_mentions.get(team_name.casefold(), [])
         principal_text = " ".join(principals) if principals else "TBC"
 
-        lines.append(f"{team_emoji} **{team.get('name') or team_name}** {team_role_ping}".rstrip())
+        lines.append(f"{team_emoji} {team_role_ping}".rstrip())
         lines.append(f"Principal: {principal_text}")
         lines.append("**Drivers**")
 
@@ -1137,9 +1137,7 @@ async def render_lineup_message() -> str:
                 else discord.utils.escape_mentions(str(reserve.get("name") or "Unknown driver"))
             )
             identity = f"{number_emoji} " if number_emoji else ""
-            lines.append(f"🛞 **Reserve:** {identity}{reserve_mention}")
-        else:
-            lines.append("🛞 **Reserve:** TBC")
+            lines.append(f"• {identity}{reserve_mention} (Reserve)")
         lines.append("")
 
     content = "\n".join(lines).rstrip()
@@ -2673,18 +2671,7 @@ async def on_message(message: discord.Message) -> None:
 
 @client.event
 async def on_ready() -> None:
-    global _dm_permission_test_sent
     log.info("Logged in as %s (ID: %s)", client.user, client.user.id if client.user else "unknown")
-    if not _dm_permission_test_sent:
-        _dm_permission_test_sent = True
-        try:
-            dm_test_user = await client.fetch_user(1258775536243703828)
-            await dm_test_user.send("Moi")
-            log.info("DM permission test succeeded for user 1258775536243703828")
-        except discord.Forbidden:
-            log.warning("DM permission test failed: user 1258775536243703828 does not accept DMs from the bot.")
-        except discord.HTTPException:
-            log.exception("DM permission test failed due to a Discord HTTP error.")
     await restore_signup_review_views()
     await ensure_render_wakeup_message()
     if not dispatch_lineup_updates.is_running():
