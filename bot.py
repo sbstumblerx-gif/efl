@@ -619,7 +619,7 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
             supabase_get(session, "teams", {"select": "id,name,emoji", "limit": "1000"}),
             supabase_get(session, "drivers", {"select": "id,name,number,nationality,number_emoji", "limit": "2000"}),
             supabase_get(session, "season_entries", {"select": "season_id,driver_id,team_id", "limit": "5000"}),
-            supabase_get(session, "races", {"select": "id,season_id,confirmed", "limit": "5000"}),
+            supabase_get(session, "races", {"select": "id,season_id,confirmed,starts_at", "limit": "5000"}),
             supabase_get(session, "league_settings", {"select": "discord_guild_id", "id": "eq.1", "limit": "1"}),
         )
         season = next((item for item in seasons if not item.get("archived")), None)
@@ -630,10 +630,11 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
 
         season_id = season["id"]
         season_entries = [entry for entry in entries if entry.get("season_id") == season_id]
-        published_race_ids = [
-            race["id"] for race in races
-            if race.get("season_id") == season_id
-        ]
+        confirmed_races = sorted(
+            [race for race in races if race.get("season_id") == season_id and race.get("confirmed")],
+            key=lambda race: race.get("starts_at") or "",
+        )
+        published_race_ids = [race["id"] for race in confirmed_races]
         if published_race_ids:
             results = await supabase_get_all(session, "race_results", {
                 "select": "race_id,driver_id,team_id,position,points,status",
@@ -700,6 +701,44 @@ async def load_championship_standings(kind: str) -> dict[str, Any]:
         *(-row["finishes"].count(position) for position in range(1, max_position + 1)),
         row["name"].casefold(),
     ))
+    for index, row in enumerate(records, 1):
+        row["rank"] = index
+
+    # Compare against the standings before the latest confirmed race.
+    latest_race_id = confirmed_races[-1]["id"] if confirmed_races else None
+    if latest_race_id:
+        previous_metrics = {}
+        for row in records:
+            previous_metrics[row["id"]] = {
+                "points": row["points"],
+                "finishes": list(row["finishes"]),
+            }
+        for result in results:
+            if result.get("race_id") != latest_race_id:
+                continue
+            entity_id = result["driver_id"] if kind == "driver" else result["team_id"]
+            metric = previous_metrics.get(entity_id)
+            if metric is None:
+                continue
+            metric["points"] -= int(result.get("points") or 0)
+            if result.get("status", "finished") == "finished" and isinstance(result.get("position"), int):
+                try:
+                    metric["finishes"].remove(result["position"])
+                except ValueError:
+                    pass
+        previous_order = sorted(records, key=lambda row: (
+            -previous_metrics[row["id"]]["points"],
+            *(-previous_metrics[row["id"]]["finishes"].count(position) for position in range(1, max_position + 1)),
+            row["name"].casefold(),
+        ))
+        previous_ranks = {row["id"]: index for index, row in enumerate(previous_order, 1)}
+        for row in records:
+            previous_rank = previous_ranks.get(row["id"])
+            row["position_change"] = previous_rank - row["rank"] if previous_rank is not None else None
+    else:
+        for row in records:
+            row["position_change"] = None
+
     return {
         "season": season,
         "rows": records,
@@ -735,8 +774,10 @@ def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_
         emoji = resolve_stored_emoji(team.get("emoji"), guild_id) if team else ""
         team_label = f" - {team.get('name', 'Unassigned')}" if team else " - Unassigned"
         prefix = f"{emoji} " if emoji else ""
+        change = row.get("position_change")
+        movement = f" | {'🟢 ↑' + str(change) if change > 0 else '🔴 ↓' + str(abs(change))}" if isinstance(change, int) and change != 0 else ""
         if team_only:
-            lines.append(f"{index}. {prefix}{row['name']} | {row['points']}p")
+            lines.append(f"{index}. {prefix}{row['name']} | {row['points']}p{movement}")
         else:
             country = nationality_flag(row.get("nationality"))
             number_emoji = resolve_stored_emoji(row.get("number_emoji"), guild_id)
@@ -744,7 +785,7 @@ def standings_embed(title: str, rows: list[dict[str, Any]], guild_id: Any, team_
             driver_prefix = f"{driver_prefix} " if driver_prefix else ""
             team_name = team.get("name", "Unassigned") if team else "Unassigned"
             team_suffix = f" {emoji}" if emoji else ""
-            lines.append(f"{index}. {driver_prefix}{row['name']} - {team_name}{team_suffix} | {row['points']}p")
+            lines.append(f"{index}. {driver_prefix}{row['name']} - {team_name}{team_suffix} | {row['points']}p{movement}")
     description = "\n".join(lines) if lines else "No championship points have been recorded yet."
     if len(description) > 4000:
         description = description[:3990].rsplit("\n", 1)[0] + "\n…"
