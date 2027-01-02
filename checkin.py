@@ -180,10 +180,7 @@ def render_embed(data: dict[str, Any], title: str) -> discord.Embed:
     unsure = data.get("unsure") or []
     embed.add_field(name=f"❓ Unsure · {len(unsure)}", value="\n".join(_driver_line(d) for d in unsure) if unsure else "*none*", inline=False)
     unavailable = data.get("unavailable") or []
-    embed.add_field(name=f"❌ Not Racing · {len(unavailable)}", value="\n".join(_driver_line(d) for d in unavailable) if unavailable else "*none*", inline=False)
-    embed.add_field(name="🟨 Tentative", value=str(data.get("tentative", 0)), inline=True)
-    embed.add_field(name="✅ Total Checked In", value=str(data.get("total_checked_in", 0)), inline=True)
-    embed.add_field(name="❌ Total Not Racing", value=str(data.get("total_not_racing", 0)), inline=True)
+    embed.add_field(name=f"❌ Unavailable · {len(unavailable)}", value="\n".join(_driver_line(d) for d in unavailable) if unavailable else "*none*", inline=True)
     return embed
 
 
