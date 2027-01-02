@@ -1572,7 +1572,15 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
         max_length=50,
     )
 
+    def __init__(self, owner_id: int, roles: list[str]):
+        super().__init__()
+        self.owner_id = owner_id
+        self.roles = roles
+
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("This application form belongs to another user.", ephemeral=True)
+            return
         raw_numbers = self.numbers.value.strip()
         number_parts = [part.strip().lstrip("#") for part in raw_numbers.split(",")]
         if len(number_parts) == 1:
@@ -1587,7 +1595,6 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
                 ephemeral=True,
             )
             return
-
         try:
             teams = await load_signup_teams()
         except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
@@ -1597,124 +1604,161 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
                 ephemeral=True,
             )
             return
-
-        if not teams:
+        if not teams or len(teams) > 25:
             await interaction.response.send_message(
-                "There are no EFL teams available for applications right now. Please contact an administrator.",
+                "The EFL team list is currently unavailable for applications. Please contact an administrator.",
                 ephemeral=True,
             )
             return
-        if len(teams) > 25:
-            await interaction.response.send_message(
-                "The EFL team list is too large for the application selector. Please contact an administrator.",
-                ephemeral=True,
-            )
-            return
-
         details = {
             "driver_name": self.driver_name.value.strip(),
             "numbers": [int(number) for number in number_parts],
             "nationality": self.nationality.value.strip(),
         }
-        view = SignupApplicationView(interaction.user.id, details, teams)
+        view = SignupApplicationView(interaction.user.id, details, teams, self.roles)
         await interaction.response.send_message(
-            "**Step 2 of 2 — Team interests and role**\n"
-            "Choose your first team interest and role. The second team interest is optional.",
+            "**Final step — Team interests**\nChoose your first team interest. A second choice is optional.",
             view=view,
             ephemeral=True,
         )
 
 
+class SignupRolesView(discord.ui.View):
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.roles: list[str] = []
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("This application form belongs to another user.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.select(
+        placeholder="Choose 1 or 2 desired roles",
+        min_values=1,
+        max_values=2,
+        options=[
+            discord.SelectOption(label="Driver", value="Driver", emoji="🏎️"),
+            discord.SelectOption(label="Reserve driver", value="Reserve driver", emoji="🛞"),
+            discord.SelectOption(label="Team principal", value="Team principal", emoji="🏁"),
+        ],
+    )
+    async def choose_roles(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
+        roles = list(select.values)
+        if "Driver" in roles and "Reserve driver" in roles:
+            await interaction.response.send_message(
+                "You cannot select Driver and Reserve driver at the same time. Choose one driver role, optionally together with Team principal.",
+                ephemeral=True,
+            )
+            return
+        self.roles = roles
+        if "Driver" in roles or "Reserve driver" in roles:
+            await interaction.response.send_modal(SignupDetailsModal(interaction.user.id, roles))
+            self.stop()
+            return
+        try:
+            teams = await load_signup_teams()
+        except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
+            log.exception("Could not load teams for principal-only /signup")
+            await interaction.response.send_message(
+                "I couldn't load the EFL team list right now. Please try /signup again later.",
+                ephemeral=True,
+            )
+            return
+        if not teams or len(teams) > 25:
+            await interaction.response.send_message(
+                "The EFL team list is currently unavailable for applications. Please contact an administrator.",
+                ephemeral=True,
+            )
+            return
+        view = SignupApplicationView(interaction.user.id, {}, teams, roles)
+        await interaction.response.edit_message(
+            content="**Final step — Desired team**\nChoose the team you want to lead, then submit your application.",
+            view=view,
+        )
+        self.stop()
+
+
 class SignupApplicationView(discord.ui.View):
-    def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]]):
+    def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]], roles: list[str]):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.details = details
         self.teams = {str(team["id"]): team for team in teams}
+        self.roles = roles
         self.first_team_id: str | None = None
         self.second_team_id: str | None = None
-        self.roles: list[str] = []
-        options = [
-            discord.SelectOption(label=str(team["name"])[:100], value=str(team["id"]))
-            for team in teams
-        ]
-        self.add_item(SignupFirstTeamSelect(options))
-        self.add_item(SignupSecondTeamSelect(options))
-        self.add_item(SignupRolesSelect())
         self.submitted = False
+        options = [discord.SelectOption(label=str(team["name"])[:100], value=str(team["id"])) for team in teams]
+        self.add_item(SignupFirstTeamSelect(options))
+        if "Driver" in roles or "Reserve driver" in roles:
+            self.add_item(SignupSecondTeamSelect(options))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "This application form belongs to another user.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("This application form belongs to another user.", ephemeral=True)
             return False
         return True
 
-    @discord.ui.button(label="Submit application", style=discord.ButtonStyle.primary, emoji="📨", row=3)
+    @discord.ui.button(label="Submit application", style=discord.ButtonStyle.primary, emoji="📨")
     async def submit_application(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.submitted:
             await interaction.response.send_message("This application has already been submitted.", ephemeral=True)
             return
-        if not self.first_team_id or not self.roles:
-            await interaction.response.send_message(
-                "Choose your first team interest and at least one role before submitting.",
-                ephemeral=True,
-            )
+        if not self.first_team_id:
+            await interaction.response.send_message("Choose a team before submitting.", ephemeral=True)
             return
         if self.second_team_id and self.second_team_id == self.first_team_id:
-            await interaction.response.send_message(
-                "Your second team interest must be different from your first choice.",
-                ephemeral=True,
-            )
+            await interaction.response.send_message("Your second team interest must be different from your first choice.", ephemeral=True)
             return
-
         self.submitted = True
         button.disabled = True
         for child in self.children:
             if isinstance(child, discord.ui.Select):
                 child.disabled = True
-        await interaction.response.edit_message(
-            content="Submitting your application…",
-            view=self,
-        )
+        await interaction.response.edit_message(content="Submitting your application…", view=self)
 
         first_team = self.teams[self.first_team_id]
         second_team = self.teams.get(self.second_team_id) if self.second_team_id else None
+        has_driver_role = "Driver" in self.roles or "Reserve driver" in self.roles
         embed = discord.Embed(
             title="New EFL Application",
             description=f"Application submitted by {interaction.user.mention}",
             color=discord.Color.dark_blue(),
             timestamp=datetime.now(timezone.utc),
         )
-        embed.add_field(name="Driver name", value=signup_clean(self.details["driver_name"]), inline=True)
-        embed.add_field(
-            name="Desired driver numbers",
-            value=" → ".join(f"**#{number}**" for number in self.details["numbers"]),
-            inline=True,
-        )
-        embed.add_field(
-            name="Nationality",
-            value=signup_clean(self.details["nationality"]) if self.details["nationality"] else "Not provided",
-            inline=True,
-        )
-        embed.add_field(name="First team interest", value=signup_clean(str(first_team["name"])), inline=True)
-        embed.add_field(
-            name="Second team interest",
-            value=signup_clean(str(second_team["name"])) if second_team else "Not provided",
-            inline=True,
-        )
-        embed.add_field(name="Interested role(s)", value=", ".join(self.roles), inline=False)
-        embed.add_field(
-            name="Driver portrait — required for graphics",
-            value=(
-                "Please send your driver portrait by DM to **@🇫🇮 Stumblerx | RBR #88 [LD]**. "
-                "It can be your in-game character, an AI-generated image, or another person's picture "
-                "if you do not want to use your own photo."
-            ),
-            inline=False,
-        )
+        if has_driver_role:
+            embed.add_field(name="Driver name", value=signup_clean(self.details["driver_name"]), inline=True)
+            embed.add_field(
+                name="Desired driver numbers",
+                value=" → ".join(f"**#{number}**" for number in self.details["numbers"]),
+                inline=True,
+            )
+            embed.add_field(
+                name="Nationality",
+                value=signup_clean(self.details["nationality"]) if self.details["nationality"] else "Not provided",
+                inline=True,
+            )
+        embed.add_field(name="Desired team", value=signup_clean(str(first_team["name"])), inline=True)
+        if has_driver_role:
+            embed.add_field(
+                name="Second team interest",
+                value=signup_clean(str(second_team["name"])) if second_team else "Not provided",
+                inline=True,
+            )
+        embed.add_field(name="Desired role(s)", value=", ".join(self.roles), inline=False)
+        if has_driver_role:
+            embed.add_field(
+                name="Driver portrait — required for graphics",
+                value=(
+                    "Please send your driver portrait by DM to **@🇫🇮 Stumblerx | RBR #88 [LD]**. "
+                    "It can be your in-game character, an AI-generated image, or another person's picture "
+                    "if you do not want to use your own photo."
+                ),
+                inline=False,
+            )
         embed.set_footer(text="Euro Formula League · Application receipt")
         channel = client.get_channel(SIGNUP_APPLICATION_CHANNEL_ID)
         if channel is None:
@@ -1736,22 +1780,15 @@ class SignupApplicationView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        await interaction.followup.send(
-            f"Your EFL application has been submitted to <#{SIGNUP_APPLICATION_CHANNEL_ID}>. "
-            "Please remember to DM your driver portrait as instructed in the receipt.",
-            ephemeral=True,
-        )
+        confirmation = f"Your EFL application has been submitted to <#{SIGNUP_APPLICATION_CHANNEL_ID}>."
+        if has_driver_role:
+            confirmation += " Please remember to DM your driver portrait as instructed in the receipt."
+        await interaction.followup.send(confirmation, ephemeral=True)
 
 
 class SignupFirstTeamSelect(discord.ui.Select):
     def __init__(self, options: list[discord.SelectOption]):
-        super().__init__(
-            placeholder="First team interest (required)",
-            min_values=1,
-            max_values=1,
-            options=options,
-            row=0,
-        )
+        super().__init__(placeholder="Desired team (required)", min_values=1, max_values=1, options=options, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view = self.view
@@ -1762,39 +1799,12 @@ class SignupFirstTeamSelect(discord.ui.Select):
 
 class SignupSecondTeamSelect(discord.ui.Select):
     def __init__(self, options: list[discord.SelectOption]):
-        super().__init__(
-            placeholder="Second team interest (optional)",
-            min_values=0,
-            max_values=1,
-            options=options,
-            row=1,
-        )
+        super().__init__(placeholder="Second team interest (optional)", min_values=0, max_values=1, options=options, row=1)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view = self.view
         if isinstance(view, SignupApplicationView):
             view.second_team_id = self.values[0] if self.values else None
-        await interaction.response.defer()
-
-
-class SignupRolesSelect(discord.ui.Select):
-    def __init__(self):
-        super().__init__(
-            placeholder="Choose 1 or 2 roles (required)",
-            min_values=1,
-            max_values=2,
-            options=[
-                discord.SelectOption(label="Driver", value="Driver", emoji="🏎️"),
-                discord.SelectOption(label="Reserve", value="Reserve", emoji="🛞"),
-                discord.SelectOption(label="Principal", value="Principal", emoji="🏁"),
-            ],
-            row=2,
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        view = self.view
-        if isinstance(view, SignupApplicationView):
-            view.roles = self.values
         await interaction.response.defer()
 
 
@@ -1808,7 +1818,11 @@ async def signup(interaction: discord.Interaction) -> None:
             ephemeral=True,
         )
         return
-    await interaction.response.send_modal(SignupDetailsModal())
+    await interaction.response.send_message(
+        "**Step 1 of 2 — Desired roles**\nChoose one role, or choose two if you also want to apply as a team principal. Driver and Reserve driver cannot be selected together.",
+        view=SignupRolesView(interaction.user.id),
+        ephemeral=True,
+    )
 
 
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
