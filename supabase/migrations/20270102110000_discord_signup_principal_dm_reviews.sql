@@ -107,12 +107,12 @@ BEGIN
   SELECT * INTO a FROM public.team_signup_applications WHERE id=p_application_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Application not found'; END IF;
   IF a.status <> 'pending' THEN RETURN jsonb_build_object('status','already_reviewed'); END IF;
-  IF p_team_id NOT IN (a.first_team_id,a.second_team_id) THEN RETURN jsonb_build_object('status','not_authorized'); END IF;
+  IF p_team_id <> a.first_team_id AND (a.second_team_id IS NULL OR p_team_id <> a.second_team_id) THEN RETURN jsonb_build_object('status','not_authorized'); END IF;
   SELECT user_id INTO v_actor_user_id FROM auth.identities WHERE provider='discord' AND provider_id=p_actor_discord_id LIMIT 1;
   IF v_actor_user_id IS NULL OR NOT EXISTS(
     SELECT 1 FROM public.team_principals tp
     WHERE tp.user_id=v_actor_user_id
-      AND (tp.team_id IN (a.first_team_id,a.second_team_id) OR ('Team principal'=ANY(a.roles) AND p_team_id=a.first_team_id))
+      AND (('Team principal'=ANY(a.roles) AND NOT ('Driver'=ANY(a.roles) OR 'Reserve driver'=ANY(a.roles))) OR tp.team_id IN (a.first_team_id,a.second_team_id))
   ) THEN RETURN jsonb_build_object('status','not_authorized'); END IF;
   IF p_action='decline' THEN
     UPDATE public.team_signup_applications SET status='declined',decision_team_id=p_team_id,reviewed_by_discord_id=p_actor_discord_id,reviewed_at=now() WHERE id=a.id;
@@ -122,6 +122,9 @@ BEGIN
   PERFORM 1 FROM public.teams WHERE id=p_team_id FOR UPDATE;
   v_is_driver := 'Driver'=ANY(a.roles) OR 'Reserve driver'=ANY(a.roles);
   v_is_principal := 'Team principal'=ANY(a.roles);
+  IF v_is_principal AND EXISTS(SELECT 1 FROM public.team_principals WHERE team_id=p_team_id) THEN
+    RETURN jsonb_build_object('status','principal_seat_filled');
+  END IF;
   IF v_is_driver THEN
     v_seat_type := CASE WHEN 'Reserve driver'=ANY(a.roles) THEN 'reserve' ELSE 'race' END;
     SELECT id INTO v_driver_id FROM public.drivers WHERE discord_id=a.applicant_discord_id LIMIT 1;
@@ -146,9 +149,6 @@ BEGIN
   END IF;
 
   IF v_is_principal THEN
-    IF EXISTS(SELECT 1 FROM public.team_principals WHERE team_id=p_team_id) THEN
-      RETURN jsonb_build_object('status','principal_seat_filled');
-    END IF;
     SELECT user_id INTO v_actor_user_id FROM auth.identities WHERE provider='discord' AND provider_id=a.applicant_discord_id LIMIT 1;
     IF v_actor_user_id IS NOT NULL THEN
       INSERT INTO public.team_principals(team_id,user_id) VALUES(p_team_id,v_actor_user_id);
