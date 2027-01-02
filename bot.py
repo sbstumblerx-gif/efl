@@ -1130,6 +1130,97 @@ async def render_lineup_message() -> str:
     return content
 
 
+class SignupEntrySelect(discord.ui.Select):
+    def __init__(self, teams: list[dict[str, Any]], open_slots: list[dict[str, str]]):
+        options = [
+            discord.SelectOption(
+                label=f"{item['team_name']} — {item['role_label']}"[:100],
+                value=f"{item['role']}|{item['team_id']}",
+                emoji="🏁" if item["role"] == "Team principal" else "🏎️",
+            )
+            for item in open_slots[:25]
+        ]
+        super().__init__(
+            placeholder="Apply for an open EFL seat…",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="efl:lineup:apply",
+        )
+        self.teams = {str(team["id"]): team for team in teams}
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        role, team_id = self.values[0].split("|", 1)
+        if role == "Driver":
+            await interaction.response.send_modal(
+                SignupDetailsModal(interaction.user.id, ["Driver"], preferred_team_id=team_id)
+            )
+            return
+        team = self.teams.get(team_id)
+        if not team:
+            await interaction.response.send_message("That team is no longer available. Please try /signup.", ephemeral=True)
+            return
+        view = SignupApplicationView(
+            interaction.user.id, {}, list(self.teams.values()), ["Team principal"],
+            preferred_team_id=team_id,
+        )
+        await interaction.response.send_message(
+            f"**Principal application — {team['name']}**\nYour first team choice is preselected. You can optionally choose a second team.",
+            view=view,
+            ephemeral=True,
+        )
+
+
+class SignupEntryView(discord.ui.View):
+    def __init__(self, teams: list[dict[str, Any]], open_slots: list[dict[str, str]]):
+        super().__init__(timeout=None)
+        self.add_item(SignupEntrySelect(teams, open_slots))
+
+
+async def build_signup_entry_view() -> SignupEntryView:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        teams = await supabase_get_all(session, "teams", {
+            "select": "id,name,discord_role_id", "order": "name.asc",
+        })
+        seasons = await supabase_get_all(session, "seasons", {
+            "select": "id,archived,created_at", "order": "created_at.desc",
+        })
+        season = next((item for item in seasons if not item.get("archived")), None) or (seasons[0] if seasons else None)
+        entries = await supabase_get_all(session, "season_entries", {
+            "select": "driver_id,team_id", "season_id": f"eq.{season['id']}",
+        }) if season else []
+    counts: dict[str, int] = {}
+    for entry in entries:
+        key = str(entry.get("team_id"))
+        counts[key] = counts.get(key, 0) + 1
+    guild = client.get_guild(EFL_GUILD_ID)
+    principal_team_ids: set[str] = set()
+    if guild:
+        principal_role = EFL_ROLE_IDS["principal"]
+        team_roles = {
+            int(team["discord_role_id"]): str(team["id"])
+            for team in teams if str(team.get("discord_role_id", "")).isdigit()
+        }
+        async for member in guild.fetch_members(limit=None):
+            member_role_ids = {role.id for role in member.roles}
+            if principal_role in member_role_ids:
+                principal_team_ids.update(team_id for role_id, team_id in team_roles.items() if role_id in member_role_ids)
+    open_slots: list[dict[str, str]] = []
+    for team in teams:
+        team_id = str(team["id"])
+        team_name = str(team["name"])
+        if team_id not in principal_team_ids:
+            open_slots.append({"role": "Team principal", "team_id": team_id, "team_name": team_name, "role_label": "Principal"})
+        count = counts.get(team_id, 0)
+        if count < 2:
+            open_slots.append({
+                "role": "Driver", "team_id": team_id, "team_name": team_name,
+                "role_label": f"Driver seat {count + 1}",
+            })
+    return SignupEntryView(teams, open_slots)
+
+
 async def ensure_efl_lineup_message() -> None:
     channel = client.get_channel(EFL_LINEUP_CHANNEL_ID)
     if channel is None:
@@ -1139,6 +1230,7 @@ async def ensure_efl_lineup_message() -> None:
         return
 
     content = await render_lineup_message()
+    apply_view = await build_signup_entry_view()
     existing_messages = []
     async for message in channel.history(limit=100):
         if (
@@ -1154,9 +1246,16 @@ async def ensure_efl_lineup_message() -> None:
         if canonical.content != content:
             await canonical.edit(
                 content=content,
+                view=apply_view,
                 allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
             )
-            log.info("Updated the existing EFL line-up message")
+            log.info("Updated the existing EFL line-up message and application selector")
+        else:
+            await canonical.edit(view=apply_view)
+        try:
+            client.add_view(apply_view, message_id=canonical.id)
+        except (ValueError, discord.ClientException):
+            log.debug("Line-up application selector view was already registered")
         for duplicate in existing_messages[1:]:
             try:
                 await duplicate.delete()
@@ -1165,11 +1264,13 @@ async def ensure_efl_lineup_message() -> None:
                 log.exception("Could not remove duplicate EFL line-up message %s", duplicate.id)
         return
 
-    await channel.send(
+    message = await channel.send(
         content,
+        view=apply_view,
         allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
     )
-    log.info("Posted the EFL line-up message in channel %s", EFL_LINEUP_CHANNEL_ID)
+    client.add_view(apply_view, message_id=message.id)
+    log.info("Posted the EFL line-up message with its application selector in channel %s", EFL_LINEUP_CHANNEL_ID)
 
 
 @tasks.loop(seconds=60)
@@ -1572,10 +1673,11 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
         max_length=50,
     )
 
-    def __init__(self, owner_id: int, roles: list[str]):
+    def __init__(self, owner_id: int, roles: list[str], preferred_team_id: str | None = None):
         super().__init__()
         self.owner_id = owner_id
         self.roles = roles
+        self.preferred_team_id = preferred_team_id
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != self.owner_id:
@@ -1615,7 +1717,7 @@ class SignupDetailsModal(discord.ui.Modal, title="EFL Driver Application"):
             "numbers": [int(number) for number in number_parts],
             "nationality": self.nationality.value.strip(),
         }
-        view = SignupApplicationView(interaction.user.id, details, teams, self.roles)
+        view = SignupApplicationView(interaction.user.id, details, teams, self.roles, preferred_team_id=self.preferred_team_id)
         await interaction.response.send_message(
             "**Final step — Team interests**\nChoose your first team interest. A second choice is optional.",
             view=view,
@@ -1682,13 +1784,13 @@ class SignupRolesView(discord.ui.View):
 
 
 class SignupApplicationView(discord.ui.View):
-    def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]], roles: list[str]):
+    def __init__(self, owner_id: int, details: dict[str, Any], teams: list[dict[str, Any]], roles: list[str], preferred_team_id: str | None = None):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.details = details
         self.teams = {str(team["id"]): team for team in teams}
         self.roles = roles
-        self.first_team_id: str | None = None
+        self.first_team_id: str | None = preferred_team_id
         self.second_team_id: str | None = None
         self.submitted = False
         options = [discord.SelectOption(label=str(team["name"])[:100], value=str(team["id"])) for team in teams]
