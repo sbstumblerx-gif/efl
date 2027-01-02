@@ -1071,15 +1071,16 @@ async def render_lineup_message() -> str:
                 continue
             for role_id, team_name in team_role_to_name.items():
                 if role_id in member_role_ids:
-                    principal_mentions.setdefault(team_name.casefold(), []).append(
-                        f"<@{member.id}>"
-                    )
+                    mentions = principal_mentions.setdefault(team_name.casefold(), [])
+                    mention = f"<@{member.id}>"
+                    if mention not in mentions:
+                        mentions.append(mention)
     except (discord.HTTPException, discord.Forbidden):
         log.exception("Could not resolve EFL team principals for line-up")
         raise
 
     lines = [
-        f"{EFL_LINEUP_HEADER_EMOJI} Euro Formula League - {season.get('name') or 'Season 1'} Line-up {EFL_LINEUP_HEADER_EMOJI}",
+        f"{EFL_LINEUP_HEADER_EMOJI} **Euro Formula League · {season.get('name') or 'Season 1'} Line-up** {EFL_LINEUP_HEADER_EMOJI}",
         "",
     ]
     for team_name in EFL_LINEUP_TEAM_ORDER:
@@ -1090,12 +1091,13 @@ async def render_lineup_message() -> str:
 
         team_emoji = resolve_stored_emoji(team.get("emoji"), EFL_GUILD_ID) or "🏎️"
         role_id = team.get("discord_role_id")
-        team_role_ping = f"<@&{role_id}>" if str(role_id or "").isdigit() else " "
+        team_role_ping = f"<@&{role_id}>" if str(role_id or "").isdigit() else ""
         principals = principal_mentions.get(team_name.casefold(), [])
-        principal_text = " ".join(dict.fromkeys(principals)) if principals else "TBC"
-        lines.append(f"{team_emoji} {team_role_ping}")
-        lines.append(f"{team_emoji} {principal_text}")
-        lines.append("Drivers:")
+        principal_text = " ".join(principals) if principals else "TBC"
+
+        lines.append(f"{team_emoji} **{team.get('name') or team_name}** {team_role_ping}".rstrip())
+        lines.append(f"Principal: {principal_text}")
+        lines.append("**Drivers**")
 
         team_entries = entries_by_team.get(str(team.get("id")), [])
         team_entries.sort(key=lambda entry: (
@@ -1105,11 +1107,11 @@ async def render_lineup_message() -> str:
         selected = team_entries[:2]
         for seat_index in range(2):
             if seat_index >= len(selected):
-                lines.append("TBC")
+                lines.append("• TBC")
                 continue
             driver = driver_by_id.get(str(selected[seat_index].get("driver_id")))
             if not driver:
-                lines.append("TBC")
+                lines.append("• TBC")
                 continue
             number_emoji = resolve_stored_emoji(driver.get("number_emoji"), EFL_GUILD_ID)
             discord_id = driver.get("discord_id")
@@ -1119,7 +1121,7 @@ async def render_lineup_message() -> str:
                 else discord.utils.escape_mentions(str(driver.get("name") or "Unknown driver"))
             )
             identity = f"{number_emoji} " if number_emoji else ""
-            lines.append(f"{identity}{driver_mention}")
+            lines.append(f"• {identity}{driver_mention}")
         lines.append("")
 
     content = "\n".join(lines).rstrip()
@@ -1137,19 +1139,31 @@ async def ensure_efl_lineup_message() -> None:
         return
 
     content = await render_lineup_message()
+    existing_messages = []
     async for message in channel.history(limit=100):
         if (
             client.user
             and message.author.id == client.user.id
-            and message.content.startswith(f"{EFL_LINEUP_HEADER_EMOJI} Euro Formula League - ")
+            and message.content.startswith(f"{EFL_LINEUP_HEADER_EMOJI} ")
+            and "Line-up**" in message.content.splitlines()[0]
         ):
-            if message.content != content:
-                await message.edit(
-                    content=content,
-                    allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
-                )
-                log.info("Updated the existing EFL line-up message")
-            return
+            existing_messages.append(message)
+
+    if existing_messages:
+        canonical = existing_messages[0]
+        if canonical.content != content:
+            await canonical.edit(
+                content=content,
+                allowed_mentions=discord.AllowedMentions(roles=True, users=True, everyone=False),
+            )
+            log.info("Updated the existing EFL line-up message")
+        for duplicate in existing_messages[1:]:
+            try:
+                await duplicate.delete()
+                log.warning("Removed duplicate EFL line-up message %s", duplicate.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                log.exception("Could not remove duplicate EFL line-up message %s", duplicate.id)
+        return
 
     await channel.send(
         content,
