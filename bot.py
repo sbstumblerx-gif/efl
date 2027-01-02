@@ -1540,11 +1540,13 @@ class DriverProfileView(discord.ui.View):
         )
 
 
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-@app_commands.allowed_installs(guilds=True, users=True)
-@tree.command(name="compare", description="Compare two EFL drivers' season and career statistics.")
-@app_commands.describe(driver1="First EFL driver", driver2="Second EFL driver")
-async def compare(interaction: discord.Interaction, driver1: discord.User, driver2: discord.User) -> None:
+async def send_driver_comparison(
+    interaction: discord.Interaction,
+    driver1: discord.User,
+    driver2: discord.User,
+    stats_key: str,
+    title_prefix: str,
+) -> None:
     if driver1.id == driver2.id:
         await interaction.response.send_message("Choose two different drivers to compare.")
         return
@@ -1555,7 +1557,7 @@ async def compare(interaction: discord.Interaction, driver1: discord.User, drive
             load_driver_profile(driver2.id),
         )
     except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
-        log.exception("Could not load drivers for /compare")
+        log.exception("Could not load drivers for comparison")
         await interaction.followup.send("I couldn't load the driver comparison right now. Please try again later.")
         return
     missing = [
@@ -1569,12 +1571,43 @@ async def compare(interaction: discord.Interaction, driver1: discord.User, drive
         )
         return
 
-    season_name = (first.get("season") or second.get("season") or {}).get("name", "Current season")
-    embed = discord.Embed(
-        title=f"Driver comparison · {season_name}",
-        color=discord.Color.dark_blue(),
+    first_stats = first[stats_key]
+    second_stats = second[stats_key]
+    labels = (
+        ("Points", "points"),
+        ("Wins", "wins"),
+        ("Podiums", "podiums"),
+        ("Pole positions", "poles"),
+        ("Fastest laps", "fastest_laps"),
+        ("Driver of the Day", "dotd"),
+        ("Starts", "participations"),
     )
-    for user, profile in ((driver1, first), (driver2, second)):
+    first_lines = []
+    second_lines = []
+    first_score = 0
+    second_score = 0
+    for label, key in labels:
+        a = int(first_stats.get(key, 0))
+        b = int(second_stats.get(key, 0))
+        if a > b:
+            first_lines.append(f"**{label}: {a}**")
+            second_lines.append(f"{label}: {b}")
+            first_score += 1
+        elif b > a:
+            first_lines.append(f"{label}: {a}")
+            second_lines.append(f"**{label}: {b}**")
+            second_score += 1
+        else:
+            first_lines.append(f"{label}: {a}")
+            second_lines.append(f"{label}: {b}")
+
+    season_name = (first.get("season") or second.get("season") or {}).get("name", "EFL")
+    title = f"{title_prefix} · {season_name}" if stats_key == "season_stats" else title_prefix
+    embed = discord.Embed(title=title, color=discord.Color.dark_blue())
+    for user, profile, lines in (
+        (driver1, first, first_lines),
+        (driver2, second, second_lines),
+    ):
         driver_data = profile["driver"]
         team = profile.get("team")
         guild_id = profile.get("discord_guild_id")
@@ -1584,24 +1617,42 @@ async def compare(interaction: discord.Interaction, driver1: discord.User, drive
         number_emoji = resolve_stored_emoji(driver_data.get("number_emoji"), guild_id)
         identity = " ".join(part for part in (country, number_emoji) if part)
         display_name = discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name))
-        season = profile["season_stats"]
-        career = profile["career_stats"]
-        rank = f"P{profile['wdc_position']}" if profile.get("wdc_position") else "Unranked"
         team_label = f"{team_emoji} {team_name}".strip()
-        value = (
-            f"**Team:** {team_label}\n"
-            f"**Championship:** {rank} · {season['points']} pts\n"
-            f"**Season:** {season['wins']} wins · {season['podiums']} podiums · "
-            f"{season['poles']} poles\n"
-            f"**Season extras:** {season['dotd']} DOTD · {season['fastest_laps']} fastest laps · "
-            f"{season['participations']} starts\n"
-            f"**Career:** {career['points']} pts · {career['wins']} wins · "
-            f"{career['podiums']} podiums · {career['poles']} poles · "
-            f"{career['participations']} starts"
+        embed.add_field(
+            name=f"{identity} {display_name}".strip(),
+            value=f"**Team:** {team_label}\n" + "\n".join(lines),
+            inline=True,
         )
-        embed.add_field(name=f"{identity} {display_name}".strip(), value=value, inline=True)
-    embed.set_footer(text="Euro Formula League · Statistics based on saved race results")
+    if first_score > second_score:
+        verdict = f"**{first_score}–{second_score}** · {discord.utils.escape_markdown(driver1.display_name)} wins"
+    elif second_score > first_score:
+        verdict = f"**{first_score}–{second_score}** · {discord.utils.escape_markdown(driver2.display_name)} wins"
+    else:
+        verdict = f"**{first_score}–{second_score}** · Draw"
+    embed.add_field(name="Compare result", value=verdict, inline=False)
+    embed.set_footer(text="Each category is worth one point · Tied stats award no points")
     await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
+compare_group = app_commands.Group(
+    name="compare",
+    description="Compare EFL drivers head-to-head.",
+)
+
+
+@compare_group.command(name="season", description="Compare two drivers' current-season statistics.")
+@app_commands.describe(driver1="First EFL driver", driver2="Second EFL driver")
+async def compare_season(interaction: discord.Interaction, driver1: discord.User, driver2: discord.User) -> None:
+    await send_driver_comparison(interaction, driver1, driver2, "season_stats", "Driver comparison")
+
+
+@compare_group.command(name="careers", description="Compare two drivers' all-time career statistics.")
+@app_commands.describe(driver1="First EFL driver", driver2="Second EFL driver")
+async def compare_careers(interaction: discord.Interaction, driver1: discord.User, driver2: discord.User) -> None:
+    await send_driver_comparison(interaction, driver1, driver2, "career_stats", "Career comparison")
+
+
+tree.add_command(compare_group)
 
 
 
