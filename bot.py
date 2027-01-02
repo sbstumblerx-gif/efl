@@ -1693,8 +1693,9 @@ class SignupApplicationView(discord.ui.View):
         self.submitted = False
         options = [discord.SelectOption(label=str(team["name"])[:100], value=str(team["id"])) for team in teams]
         self.add_item(SignupFirstTeamSelect(options))
-        if "Driver" in roles or "Reserve driver" in roles:
-            self.add_item(SignupSecondTeamSelect(options))
+        # Every applicant may provide an optional second team preference,
+        # including principal-only applicants.
+        self.add_item(SignupSecondTeamSelect(options))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
@@ -1742,12 +1743,11 @@ class SignupApplicationView(discord.ui.View):
                 inline=True,
             )
         embed.add_field(name="Desired team", value=signup_clean(str(first_team["name"])), inline=True)
-        if has_driver_role:
-            embed.add_field(
-                name="Second team interest",
-                value=signup_clean(str(second_team["name"])) if second_team else "Not provided",
-                inline=True,
-            )
+        embed.add_field(
+            name="Second team interest",
+            value=signup_clean(str(second_team["name"])) if second_team else "Not provided",
+            inline=True,
+        )
         embed.add_field(name="Desired role(s)", value=", ".join(self.roles), inline=False)
         if has_driver_role:
             embed.add_field(
