@@ -1045,7 +1045,7 @@ async def render_lineup_message() -> str:
             raise SupabaseReadError("No EFL season is available for the line-up.")
 
         entries = await supabase_get_all(session, "season_entries", {
-            "select": "season_id,driver_id,team_id",
+            "select": "season_id,driver_id,team_id,seat_type",
             "season_id": f"eq.{season['id']}",
         })
 
@@ -1102,11 +1102,14 @@ async def render_lineup_message() -> str:
         lines.append("**Drivers**")
 
         team_entries = entries_by_team.get(str(team.get("id")), [])
-        team_entries.sort(key=lambda entry: (
+        race_entries = [entry for entry in team_entries if entry.get("seat_type") != "reserve"]
+        reserve_entries = [entry for entry in team_entries if entry.get("seat_type") == "reserve"]
+        sort_entries = lambda rows: sorted(rows, key=lambda entry: (
             int(driver_by_id.get(str(entry.get("driver_id")), {}).get("number") or 999),
             str(driver_by_id.get(str(entry.get("driver_id")), {}).get("name") or "").casefold(),
         ))
-        selected = team_entries[:2]
+        selected = sort_entries(race_entries)[:2]
+        selected_reserve = sort_entries(reserve_entries)[:1]
         for seat_index in range(2):
             if seat_index >= len(selected):
                 lines.append("• TBC")
@@ -1124,6 +1127,19 @@ async def render_lineup_message() -> str:
             )
             identity = f"{number_emoji} " if number_emoji else ""
             lines.append(f"• {identity}{driver_mention}")
+        reserve = driver_by_id.get(str(selected_reserve[0].get("driver_id"))) if selected_reserve else None
+        if reserve:
+            number_emoji = resolve_stored_emoji(reserve.get("number_emoji"), EFL_GUILD_ID)
+            discord_id = reserve.get("discord_id")
+            reserve_mention = (
+                f"<@{discord_id}>"
+                if str(discord_id or "").isdigit()
+                else discord.utils.escape_mentions(str(reserve.get("name") or "Unknown driver"))
+            )
+            identity = f"{number_emoji} " if number_emoji else ""
+            lines.append(f"🛞 **Reserve:** {identity}{reserve_mention}")
+        else:
+            lines.append("🛞 **Reserve:** TBC")
         lines.append("")
 
     content = "\n".join(lines).rstrip()
@@ -1138,7 +1154,7 @@ class SignupEntrySelect(discord.ui.Select):
             discord.SelectOption(
                 label=f"{item['team_name']} — {item['role_label']}"[:100],
                 value=f"{item['role']}|{item['team_id']}",
-                emoji="🏁" if item["role"] == "Team principal" else "🏎️",
+                emoji={"Team principal": "🏁", "Driver": "🏎️", "Reserve driver": "🛞"}.get(item["role"], "🏁"),
             )
             for item in open_slots[:25]
         ]
@@ -1153,7 +1169,7 @@ class SignupEntrySelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         role, team_id = self.values[0].split("|", 1)
-        if role == "Driver":
+        if role in ("Driver", "Reserve driver"):
             try:
                 existing_profile = await load_signup_driver_profile(interaction.user.id)
             except (aiohttp.ClientError, asyncio.TimeoutError, SupabaseReadError):
@@ -1161,7 +1177,7 @@ class SignupEntrySelect(discord.ui.Select):
                 existing_profile = None
             await interaction.response.send_modal(
                 SignupDetailsModal(
-                    interaction.user.id, ["Driver"],
+                    interaction.user.id, [role],
                     preferred_team_id=team_id,
                     existing_profile=existing_profile,
                 )
@@ -1199,12 +1215,14 @@ async def build_signup_entry_view() -> SignupEntryView:
         })
         season = next((item for item in seasons if not item.get("archived")), None) or (seasons[0] if seasons else None)
         entries = await supabase_get_all(session, "season_entries", {
-            "select": "driver_id,team_id", "season_id": f"eq.{season['id']}",
+            "select": "driver_id,team_id,seat_type", "season_id": f"eq.{season['id']}",
         }) if season else []
-    counts: dict[str, int] = {}
+    race_counts: dict[str, int] = {}
+    reserve_counts: dict[str, int] = {}
     for entry in entries:
         key = str(entry.get("team_id"))
-        counts[key] = counts.get(key, 0) + 1
+        bucket = reserve_counts if entry.get("seat_type") == "reserve" else race_counts
+        bucket[key] = bucket.get(key, 0) + 1
     guild = client.get_guild(EFL_GUILD_ID)
     principal_team_ids: set[str] = set()
     if guild:
@@ -1223,11 +1241,17 @@ async def build_signup_entry_view() -> SignupEntryView:
         team_name = str(team["name"])
         if team_id not in principal_team_ids:
             open_slots.append({"role": "Team principal", "team_id": team_id, "team_name": team_name, "role_label": "Principal"})
-        count = counts.get(team_id, 0)
-        if count < 2:
+        race_count = race_counts.get(team_id, 0)
+        reserve_count = reserve_counts.get(team_id, 0)
+        if race_count < 2:
             open_slots.append({
                 "role": "Driver", "team_id": team_id, "team_name": team_name,
-                "role_label": f"Driver seat {count + 1}",
+                "role_label": f"Driver seat {race_count + 1}",
+            })
+        if reserve_count < 1:
+            open_slots.append({
+                "role": "Reserve driver", "team_id": team_id, "team_name": team_name,
+                "role_label": "Reserve seat",
             })
     return SignupEntryView(teams, open_slots)
 
@@ -2362,8 +2386,9 @@ EFL rules and signup facts:
   in the application receipt. The portrait may be an in-game character, AI-generated image,
   or another person's picture.
 - A team's current driver-seat availability is based on the current season's season_entries.
-  EFL allows at most two drivers per team per season. Do not count team principal appointments
-  as driver seats. Free agents are drivers not currently assigned to a team in the active season.
+  EFL allows two race drivers and one reserve driver per team per season. Reserve seats are
+  separate from the two race-driver seats. Do not count team principal appointments as driver
+  seats. Free agents are drivers not currently assigned to a team in the active season.
 
 Answer in the language the user uses. Be concise but useful, and explain EFL-specific terms
 when needed. You are not a generic F1 authority: when asked about EFL rules, prioritize the
@@ -2478,16 +2503,26 @@ async def load_gemini_public_context() -> str:
     team_rosters: list[dict[str, Any]] = []
     for team in teams:
         team_entries = [entry for entry in entries if str(entry.get("team_id")) == str(team.get("id"))]
+        race_entries = [entry for entry in team_entries if entry.get("seat_type") != "reserve"]
+        reserve_entries = [entry for entry in team_entries if entry.get("seat_type") == "reserve"]
         driver_names = []
-        for entry in team_entries:
+        reserve_names = []
+        for entry in race_entries:
             driver = next((item for item in drivers if str(item.get("id")) == str(entry.get("driver_id"))), None)
             if driver:
                 driver_names.append(driver.get("name"))
+        for entry in reserve_entries:
+            driver = next((item for item in drivers if str(item.get("id")) == str(entry.get("driver_id"))), None)
+            if driver:
+                reserve_names.append(driver.get("name"))
         team_rosters.append({
             "team": team.get("name"),
             "drivers": driver_names,
-            "filled_driver_seats": len(team_entries),
-            "available_driver_seats": max(0, 2 - len(team_entries)),
+            "reserve_drivers": reserve_names,
+            "filled_driver_seats": len(race_entries),
+            "available_driver_seats": max(0, 2 - len(race_entries)),
+            "filled_reserve_seats": len(reserve_entries),
+            "available_reserve_seats": max(0, 1 - len(reserve_entries)),
         })
 
     free_agents = []
