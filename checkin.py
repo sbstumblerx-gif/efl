@@ -103,7 +103,7 @@ class AgentTeamSelect(discord.ui.Select):
                 })
                 snapshot = await rpc(session, "efl_checkin_snapshot", {"p_session_id": self.session_id})
             title = self.parent_message.embeds[0].title if self.parent_message.embeds else "EFL Race Check-In"
-            await self.parent_message.edit(embed=render_embed(snapshot, title), view=self.parent_view)
+            await self.parent_message.edit(embed=render_embed(snapshot, title), view=CheckInView(self.session_id))
             if not result.get("assigned"):
                 message = "No team has an available seat right now. You remain on the Reserve Drivers list and can try again later."
             elif result.get("was_redirected"):
@@ -254,6 +254,8 @@ async def checkin_scheduler() -> None:
                 await rpc(http, "efl_checkin_set_message", {"p_session_id": session_id, "p_message_id": str(message.id)})
                 client.add_view(view)
                 log.info("Created check-in for race %s", row["race_id"])
+            # Keep the live check-in roster in sync with seat/team changes while preserving its buttons.
+            await refresh_open_sessions(client, http)
             await dispatch_reminders(client, http)
         except Exception:
             log.exception("Check-in scheduler pass failed")
